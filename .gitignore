@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+results/
+wandb/
+*.log
+*.pkl
+*.csv
+suspended_*.txt
+.DS_Store
