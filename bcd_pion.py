@@ -4,12 +4,12 @@
 - Block 1/2：Pion 正交旋转 —— 用 U/V 各自梯度的李代数反对称生成元
   A = U G^T - G U^T，Taylor2 近似指数映射旋转方向矩阵（等价于原论文
   A_out = W G_W^T - G_W W^T，因为 U 的黎曼梯度 G_U = G_W V diag(s)）。
-- Block 3：可学习谱 + 全局裁剪 —— log_s 参数化 s = exp(log_s) 保证非负，
-  每 K_s 步沿 log_s 梯度更新并 clip 到 [log sigma_min, log sigma_max]。
+- Block 3：可学习谱 + Spectral Clip —— s 直接参数化奇异值，每 K_s 步沿谱梯度
+  g_s = diag(U^T G V)（即 s.grad）更新 s ← s − η_s·g_s，再 clip 到 [σ_min, σ_max]。
 - Block 4：分块可控耦合 —— U 按列切成 [E1, E2]，Q2 = E1 R + E2 S，
   S = (I - R^T R)^{1/2}，R 可学习，每 K_R 步更新并谱范数裁剪 ||R||_2 <= rho_max。
 
-方案 A（显式分解）把 U / log_s / V / R 作为 BCDLinear 的模块参数，R 的梯度由
+方案 A（显式分解）把 U / s / V / R 作为 BCDLinear 的模块参数，R 的梯度由
 autograd 穿过矩阵平方根自动求，避免手推矩阵平方根的反向传播；论文注记里提到
 的「||R||_2 -> 1 时梯度奇异」由 rho_max < 1 的严格谱范数裁剪兜住。
 """
@@ -55,7 +55,7 @@ class BCDLinear(nn.Module):
     参数：
     - u:     (d_out, r) 列正交方向矩阵（输出侧），r = min(d_out, d_in)
     - v:     (d_in, r) 列正交方向矩阵（输入侧）
-    - log_s: (r,) 对数谱，s = exp(log_s) 保证非负
+    - s:     (r,) 奇异值谱，直接参数化，由 Block 3 裁剪到 [sigma_min, sigma_max] 保证非负
     - R:     (r//2, r//2) 分块耦合矩阵（couple=True 时存在）
     - bias:  (d_out,)
 
@@ -76,8 +76,8 @@ class BCDLinear(nn.Module):
         nn.init.orthogonal_(v)
         self.u = nn.Parameter(u)
         self.v = nn.Parameter(v)
-        # log_s = 0 => s = 1：初始奇异值全为 1（正交平坦谱）。
-        self.log_s = nn.Parameter(torch.zeros(r))
+        # s = 1：初始奇异值全为 1（正交平坦谱，对应 sigma_init=1）。
+        self.s = nn.Parameter(torch.ones(r))
         if self.couple:
             if r % 2 != 0:
                 raise ValueError('BCD-Pion coupling requires an even rank r = min(d_out, d_in)')
@@ -104,8 +104,8 @@ class BCDLinear(nn.Module):
         return torch.cat([E1, Q2], dim=1)
 
     def effective_weight(self):
-        """W = U_eff diag(exp(log_s)) V^T；顺带用钩子捕获 ∇_W L 供优化器用。"""
-        W = self._effective_u() @ (self.log_s.exp().unsqueeze(1) * self.v).T
+        """W = U_eff diag(s) V^T；顺带用钩子捕获 ∇_W L 供优化器用。"""
+        W = self._effective_u() @ (self.s * self.v).T
         if W.requires_grad:
             W.register_hook(self._capture_w_grad)
         return W
@@ -119,7 +119,7 @@ class BCDLinear(nn.Module):
 
 
 class BCDPion(Optimizer):
-    """BCD-Pion 优化器：BCDLinear 的 U/V 走 Pion 旋转，log_s 走谱更新，R 走耦合更新；其余参数走 Adam。
+    """BCD-Pion 优化器：BCDLinear 的 U/V 走 Pion 旋转，s 走谱更新，R 走耦合更新；其余参数走 Adam。
 
     参数（对齐论文与 pion 惯例）：
     - lr：旋转步学习率 eta
@@ -155,7 +155,7 @@ class BCDPion(Optimizer):
         bcd_param_ids = set()
         bcd_params = []
         for m in self.bcd_modules:
-            for name in ('u', 'v', 'log_s', 'R'):
+            for name in ('u', 'v', 's', 'R'):
                 p = getattr(m, name, None)
                 if isinstance(p, nn.Parameter):
                     bcd_params.append(p)
@@ -220,12 +220,13 @@ class BCDPion(Optimizer):
             R_new = m.R - self._couple_lr * m.R.grad
             m.R.data.copy_(_clip_spectral_norm(R_new, self._rho_max))
 
-        # ---- Block 3：可学习谱 + 全局裁剪（每 K_s 步）----
-        if self._step_count % self._spectrum_every == 0 and m.log_s.grad is not None:
-            lo = math.log(self._sigma_min) if self._sigma_min > 0 else float('-inf')
-            hi = math.log(self._sigma_max) if math.isfinite(self._sigma_max) else float('inf')
-            log_s_new = torch.clamp(m.log_s - self._spectrum_lr * m.log_s.grad, min=lo, max=hi)
-            m.log_s.data.copy_(log_s_new)
+        # ---- Block 3：可学习谱 + Spectral Clip（每 K_s 步）----
+        # g_s = diag(U_eff^T G V) 由链式法则恰好等于 s.grad（W = U_eff diag(s) V^T），
+        # 严格按伪代码：s ← clip(s − η_s·g_s, σ_min, σ_max)，clip 与 Block 4 的 R 更新分开。
+        if self._step_count % self._spectrum_every == 0 and m.s.grad is not None:
+            s_new = torch.clamp(m.s - self._spectrum_lr * m.s.grad,
+                                min=self._sigma_min, max=self._sigma_max)
+            m.s.data.copy_(s_new)
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -265,7 +266,7 @@ def convert_hidden_to_bcd(network, couple=True):
     """把网络里的方形 nn.Linear 隐藏层就地替换成 BCDLinear。
 
     MLP 的隐藏层 linear_2 是 num_hidden x num_hidden 方阵（输入层 linear_1 和输出
-    头 linear_output 是长方阵，不动）。BCDLinear 用正交 U/V + log_s=0（s=1）初始化，
+    头 linear_output 是长方阵，不动）。BCDLinear 用正交 U/V + s=1 初始化，
     即正交平坦谱（sigma_init=1），正好对应 BCD-Pion 的绝对谱边界语义。
     返回替换掉的模块名列表。
     """
@@ -290,7 +291,7 @@ def build_bcd_pion_optimizer(network, lr, rms_constant=0.2, eps=1e-12, mode='alt
         raise ValueError('No BCDLinear hidden layers found for BCD-Pion')
     bcd_param_ids = set()
     for m in bcd_modules:
-        for name in ('u', 'v', 'log_s', 'R'):
+        for name in ('u', 'v', 's', 'R'):
             p = getattr(m, name, None)
             if isinstance(p, nn.Parameter):
                 bcd_param_ids.add(id(p))
