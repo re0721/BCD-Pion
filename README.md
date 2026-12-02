@@ -10,7 +10,7 @@
 |---|---|---|
 | 1/2 | Pion 正交旋转：A_out = W·G^T − G·W^T、A_in = G^T·W − W^T·G，Taylor2 近似指数映射旋转 U/V | 每步（可 alternate 奇偶交替） |
 | 3 | 可学习谱 + Spectral Clip：g_s = diag(U^T·G·V)，s ← clip(s − η_s·g_s, σ_min, σ_max) | 每 K_s 步 |
-| 4 | 分块可控耦合：Q_2 = E_1·R + E_2·S，S = (I − R^T·R)^(1/2)，裁剪 ‖R‖_2 ≤ ρ_max | 每 K_R 步 |
+| 4 | 分块正交耦合更新：E=[E_1,E_2]，R ← R − η_R·∇_R L，裁剪 ‖R‖_2 ≤ ρ_max，S=(I − R^T·R)^(1/2)，Q=[E_1, E_1·R + E_2·S] | 每 K_R 步 |
 
 ## 核心文件
 
