@@ -55,5 +55,4 @@ python main.py --env metaworld_sequence_set1 --algorithm bcdpion --base_algorith
 
 - `BCDLinear` 的 `log_s`（s = exp(log_s)）保证谱非负；`R=0` 时退化为严格分块正交。
 - S = (I − R^T·R)^(1/2) 用 **Coupled Newton-Schulz 迭代**（纯矩阵乘、可微分），避免 eigh 在特征值重复处反向传播奇异。
-- 旋转后 U/V 用 **Newton-Schulz 极分解** 重新正交化，消除 Taylor2 的 O((η·α)^3) 截断漂移。
 - R 的梯度由 autograd 穿过矩阵平方根自动求；ρ_max < 1 严格裁剪兜住 ||R||_2 → 1 的梯度奇异。

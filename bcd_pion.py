@@ -22,21 +22,6 @@ import torch.nn.functional as F
 from torch.optim import Optimizer
 
 
-def _polar_orth(X, steps=5, eps=1e-12):
-    """Newton-Schulz 迭代求正交极因子（最近的列正交矩阵）。
-
-    U/V 经 Taylor2 旋转后会有 O((eta*alpha)^3) 的正交性截断误差；本函数把它拉回
-    正交，代价是 5 次矩阵乘（无 SVD）。对近正交方阵，极因子只吸收 (U^T U)^{1/2}
-    这个小因子，几乎不改变 W = U diag(s) V^T。
-    """
-    n = X.shape[0]
-    eye = torch.eye(n, device=X.device, dtype=X.dtype)
-    Y = X / (X.norm() + eps)
-    for _ in range(steps):
-        Y = 0.5 * Y @ (3.0 * eye - Y.T @ Y)
-    return Y
-
-
 def _sqrtm_psd(M, steps=10):
     """对称半正定矩阵 M 的平方根 M^{1/2}（Coupled Newton-Schulz 迭代，可微分）。
 
@@ -83,6 +68,7 @@ class BCDLinear(nn.Module):
         self.in_features = in_features
         self.out_features = out_features
         self.couple = bool(couple)
+        self._w_grad = None  # 前向钩子捕获的 ∇_W L，供优化器 Block 1/2 按伪代码算生成元
         r = min(in_features, out_features)
         u = torch.empty(out_features, r)
         v = torch.empty(in_features, r)
@@ -118,8 +104,15 @@ class BCDLinear(nn.Module):
         return torch.cat([E1, Q2], dim=1)
 
     def effective_weight(self):
-        """W = U_eff diag(exp(log_s)) V^T。"""
-        return self._effective_u() @ (self.log_s.exp().unsqueeze(1) * self.v).T
+        """W = U_eff diag(exp(log_s)) V^T；顺带用钩子捕获 ∇_W L 供优化器用。"""
+        W = self._effective_u() @ (self.log_s.exp().unsqueeze(1) * self.v).T
+        if W.requires_grad:
+            W.register_hook(self._capture_w_grad)
+        return W
+
+    def _capture_w_grad(self, grad):
+        self._w_grad = grad
+        return grad
 
     def forward(self, x):
         return F.linear(x, self.effective_weight(), self.bias)
@@ -196,34 +189,31 @@ class BCDPion(Optimizer):
         mode = group['mode']
 
         u, v = m.u, m.v
-        g_u, g_v = u.grad, v.grad
         do_u, do_v = self._active_sides(mode, parity)
 
-        # ---- Block 1/2：Pion 正交旋转 ----
-        if (do_u and g_u is not None) or (do_v and g_v is not None):
+        # ---- Block 1/2：Pion 正交旋转（严格按伪代码：A_out = W G^T - G W^T，G = ∇_W L）----
+        G = m._w_grad
+        if G is not None:
             W = m.effective_weight()
-            d_out, d_in = u.shape[0], v.shape[0]
-            A_u, A_v = None, None
-            if do_u and g_u is not None:
-                A_u = u @ g_u.T - g_u @ u.T
-            if do_v and g_v is not None:
-                A_v = v @ g_v.T - g_v @ v.T
-            if A_u is not None and A_v is not None:
-                tangent = A_u @ W - W @ A_v
-            elif A_u is not None:
-                tangent = A_u @ W
+            d_out, d_in = W.shape
+            A_out = (W @ G.T - G @ W.T) if do_u else None   # d_out x d_out 反对称
+            A_in = (G.T @ W - W.T @ G) if do_v else None     # d_in x d_in 反对称
+            if A_out is not None and A_in is not None:
+                tangent = A_out @ W + W @ A_in
+            elif A_out is not None:
+                tangent = A_out @ W
             else:
-                tangent = -W @ A_v
+                tangent = W @ A_in
             alpha = c * math.sqrt(d_out * d_in) / (tangent.norm() + eps)
             eta = lr * alpha
-            eye_u = torch.eye(d_out, device=u.device, dtype=u.dtype)
-            eye_v = torch.eye(d_in, device=v.device, dtype=v.dtype)
-            if A_u is not None:
-                E_u = eye_u + eta * A_u + 0.5 * (eta ** 2) * (A_u @ A_u)
-                u.data.copy_(_polar_orth(E_u @ u))
-            if A_v is not None:
-                E_v = eye_v + eta * A_v + 0.5 * (eta ** 2) * (A_v @ A_v)
-                v.data.copy_(_polar_orth(E_v @ v))
+            eye_out = torch.eye(d_out, device=u.device, dtype=u.dtype)
+            eye_in = torch.eye(d_in, device=v.device, dtype=v.dtype)
+            if A_out is not None:
+                E_out = eye_out + eta * A_out + 0.5 * (eta ** 2) * (A_out @ A_out)
+                u.data.copy_(E_out @ u)   # U ← E_out U（严格伪代码，不做 re-正交化）
+            if A_in is not None:
+                E_in = eye_in + eta * A_in + 0.5 * (eta ** 2) * (A_in @ A_in)
+                v.data.copy_(E_in.T @ v)  # V ← E_in^T V（严格伪代码，不做 re-正交化）
 
         # ---- Block 4：分块可控耦合（每 K_R 步）----
         if m.couple and self._step_count % self._couple_every == 0 and m.R.grad is not None:
