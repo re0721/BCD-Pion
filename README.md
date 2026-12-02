@@ -8,9 +8,9 @@
 
 | Block | 内容 | 更新周期 |
 |---|---|---|
-| 1/2 | Pion 正交旋转：A = U·G_U^T − G_U·U^T，Taylor2 近似指数映射旋转 U/V | 每步（可 alternate 奇偶交替） |
+| 1/2 | Pion 正交旋转：A_out = W·G^T − G·W^T、A_in = G^T·W − W^T·G，Taylor2 近似指数映射旋转 U/V | 每步（可 alternate 奇偶交替） |
 | 3 | 可学习谱 + 全局裁剪：s ← clip(s − η_s·g_s, σ_min, σ_max) | 每 K_s 步 |
-| 4 | 分块可控耦合：Q_2 = E_1·R + E_2·S，S = (I − R^T·R)^(1/2)，裁剪 ||R||_2 ≤ ρ_max | 每 K_R 步 |
+| 4 | 分块可控耦合：Q_2 = E_1·R + E_2·S，S = (I − R^T·R)^(1/2)，裁剪 ‖R‖_2 ≤ ρ_max | 每 K_R 步 |
 
 ## 核心文件
 
@@ -44,8 +44,6 @@ python main.py --env metaworld_sequence_set1 --algorithm bcdpion --base_algorith
   --eval_freq 25000 --task_eval_episodes 10 --save_freq 25000 --save_path results/bcdpion_demo
 ```
 
-网格搜索：`bash run_bcdpion_grid.sh`（ρ_max × K_R × η_R = 12 config + R=0 对照 = 13 config × 3 seed = 39 run）。
-
 ## 环境
 
 - Python + PyTorch + gymnasium
@@ -55,4 +53,4 @@ python main.py --env metaworld_sequence_set1 --algorithm bcdpion --base_algorith
 
 - `BCDLinear` 的 `log_s`（s = exp(log_s)）保证谱非负；`R=0` 时退化为严格分块正交。
 - S = (I − R^T·R)^(1/2) 用 **Coupled Newton-Schulz 迭代**（纯矩阵乘、可微分），避免 eigh 在特征值重复处反向传播奇异。
-- R 的梯度由 autograd 穿过矩阵平方根自动求；ρ_max < 1 严格裁剪兜住 ||R||_2 → 1 的梯度奇异。
+- R 的梯度由 autograd 穿过矩阵平方根自动求；ρ_max < 1 严格裁剪兜住 ‖R‖_2 → 1 的梯度奇异。

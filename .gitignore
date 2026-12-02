@@ -5,5 +5,7 @@ wandb/
 *.log
 *.pkl
 *.csv
+*.pt
+*.pyt
 suspended_*.txt
 .DS_Store
