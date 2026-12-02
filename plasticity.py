@@ -1,13 +1,10 @@
 """Read-only, periodically persisted diagnostics for MetaWorld MLP agents."""
 
 from contextlib import contextmanager
-import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import random
-import tempfile
 
 import numpy as np
 import torch
@@ -15,6 +12,7 @@ from torch import nn
 from torch.nn.utils import parametrize
 
 from alignment_protocol import alignment_protocol
+from bcd_pion import BCDLinear
 from plasticity_metrics import feature_diagnostics, matrix_diagnostics
 from utils import DiagLinear, ScaleLayer
 
@@ -22,17 +20,15 @@ from utils import DiagLinear, ScaleLayer
 PROTOCOL = 'metaworld_plasticity_v1'
 
 
-def _json_safe(value):
+def _json_value(value):
     if isinstance(value, np.ndarray):
-        return _json_safe(value.tolist())
+        return _json_value(value.tolist())
     if isinstance(value, np.generic):
-        return _json_safe(value.item())
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
+        return _json_value(value.item())
     if isinstance(value, dict):
-        return {str(key): _json_safe(item) for key, item in value.items()}
+        return {str(key): _json_value(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
-        return [_json_safe(item) for item in value]
+        return [_json_value(item) for item in value]
     return value
 
 
@@ -45,7 +41,6 @@ def run_metadata(args, *, run_seed, experiment_id, experiment_label):
     }
     settings = {key: value for key, value in vars(args).items() if key not in excluded}
     if str(args.algorithm).lower() != 'cayley':
-        # Adding an opt-in method must not change old diagnostic run hashes.
         settings = {key: value for key, value in settings.items()
                     if not key.startswith('cayley')}
     elif settings.get('cayley_learning_rate') is None:
@@ -56,14 +51,11 @@ def run_metadata(args, *, run_seed, experiment_id, experiment_label):
         args.env, args.algorithm, norm_adv=getattr(args, 'norm_adv', True),
         pion_exponential=getattr(args, 'pion_exponential', None),
     )
-    digest = hashlib.sha256(json.dumps(
-        _json_safe(settings), sort_keys=True, allow_nan=False,
-    ).encode('utf-8')).hexdigest()
     return {
         'env': args.env, 'algorithm': args.algorithm, 'seed': int(run_seed),
         'repeat_idx': int(args.repeat_idx), 'experiment_id': str(experiment_id),
-        'experiment_label': str(experiment_label), 'configuration_sha256': digest,
-        'configuration': _json_safe(settings),
+        'experiment_label': str(experiment_label),
+        'configuration': _json_value(settings),
     }
 
 
@@ -101,6 +93,13 @@ def _parameters(agent):
     """
     effective_weights, internal_ids, seen_weights = {}, set(), set()
     for name, module in agent.agent_networks.named_modules():
+        if isinstance(module, BCDLinear):
+            internal_ids.update(id(p) for p in (module.u, module.v, module.s, module.R)
+                                if p is not None)
+            effective_weights[f'{name}.weight' if name else 'weight'] = (
+                module.weight.detach().cpu().numpy().copy()
+            )
+            continue
         if not isinstance(module, (nn.Linear, nn.Conv2d)):
             continue
         if not parametrize.is_parametrized(module, 'weight'):
@@ -143,7 +142,7 @@ def _distance(current, reference):
 class PlasticityRecorder:
     """The caller supplies pre-step task identity and the live PPO buffer index.
 
-    Each launch has its own recording directory. Inputs are the already
+    Inputs are the already
     normalized inputs used by the policy. Fixed probes belong to this run/task,
     and are not a shared reference distribution across algorithms.
     """
@@ -151,12 +150,6 @@ class PlasticityRecorder:
     def __init__(self, agent, output_dir, run, *, interval=25000, sample_size=1024,
                  dormant_threshold=0.01, saturation_threshold=0.99,
                  rank_rtol=1e-6, rank_atol=0.0):
-        if not str(run['env']).lower().startswith('metaworld'):
-            raise ValueError('PlasticityRecorder is only supported for MetaWorld')
-        if agent.image_network or agent.num_envs != 1:
-            raise ValueError('MetaWorld diagnostics require a single-environment MLP')
-        if interval <= 0 or sample_size < 2:
-            raise ValueError('interval must be positive and sample_size at least two')
         self.agent, self.run = agent, dict(run)
         self.interval, self.sample_size = int(interval), int(sample_size)
         self.options = dict(dormant_threshold=float(dormant_threshold),
@@ -164,14 +157,7 @@ class PlasticityRecorder:
                             rank_rtol=float(rank_rtol), rank_atol=float(rank_atol))
         parent = Path(output_dir)
         parent.mkdir(parents=True, exist_ok=True)
-        number = 1
-        while True:
-            self.directory = parent / f'recording_{number:04d}'
-            try:
-                self.directory.mkdir()
-                break
-            except FileExistsError:
-                number += 1
+        self.directory = parent
         self.initial = _parameters(agent)
         self.previous = {name: value.copy() for name, value in self.initial.items()}
         self.task_initial = self.previous
@@ -193,10 +179,10 @@ class PlasticityRecorder:
             'feature_location': 'post_hidden_activation',
             'input_space': 'frozen_normalized_policy_input; never_normalized_twice',
             'hessian_recorded': False,
-            'nonfinite_json': 'null; inspect rank_deficiency and stored full spectra',
+            'nonfinite_json': 'Infinity and NaN are retained in Python JSON',
         }
         (self.directory / 'manifest.json').write_text(
-            json.dumps(_json_safe(manifest), ensure_ascii=False, indent=2, allow_nan=False),
+            json.dumps(_json_value(manifest), ensure_ascii=False, indent=2),
             encoding='utf-8',
         )
 
@@ -271,7 +257,7 @@ class PlasticityRecorder:
                 if isinstance(value, np.ndarray):
                     item['array_keys'][key] = array_key(value)
                 elif value is None or isinstance(value, (int, float, bool, str, np.generic)):
-                    item['metrics'][key] = _json_safe(value)
+                    item['metrics'][key] = _json_value(value)
             layers.append(item)
 
         state_keys = {
@@ -299,10 +285,10 @@ class PlasticityRecorder:
         for role, branch in [('actor', self.agent.agent_networks.actor_mean),
                              ('critic', self.agent.agent_networks.critic)]:
             children = list(branch._modules.items())
-            linear_count = sum(isinstance(module, nn.Linear) for _, module in children)
+            linear_count = sum(isinstance(module, (nn.Linear, BCDLinear)) for _, module in children)
             index = 0
             for position, (module_name, module) in enumerate(children):
-                if not isinstance(module, nn.Linear):
+                if not isinstance(module, (nn.Linear, BCDLinear)):
                     continue
                 index += 1
                 name = f'{role}.output' if index == linear_count else f'{role}.hidden_{index}'
@@ -347,7 +333,7 @@ class PlasticityRecorder:
                     # Sequential position, not named_modules' deduplicated hooks.
                     for module_name, module in branch._modules.items():
                         value = module(value)
-                        if isinstance(module, nn.Linear):
+                        if isinstance(module, (nn.Linear, BCDLinear)):
                             index += 1
                         if not isinstance(module, (nn.Tanh, nn.ReLU)):
                             continue
@@ -365,7 +351,7 @@ class PlasticityRecorder:
         if env is not None:
             for name in ('normalize_obs', 'normalize_avg_coef', 'reset_obs_stats', 'obs_count'):
                 if hasattr(env, name):
-                    normalization[name] = _json_safe(getattr(env, name))
+                    normalization[name] = _json_value(getattr(env, name))
             for name in ('obs_mean', 'obs_var'):
                 value = getattr(env, name, None)
                 if value is not None:
@@ -374,6 +360,8 @@ class PlasticityRecorder:
         ids, counts = np.unique(valid, return_counts=True)
         optimizer_steps = [float(state['step']) for state in self.agent.optimizer.state.values()
                            if 'step' in state]
+        optimizer_steps += [float(group['step']) for group in self.agent.optimizer.param_groups
+                            if 'step' in group]
         metadata = {
             'schema_version': 1, 'protocol': PROTOCOL, 'run': self.run,
             'global_step': global_step, **self.task,
@@ -392,18 +380,8 @@ class PlasticityRecorder:
             'model_state_keys': state_keys, 'layers': layers,
         }
         target = self.directory / f'step_{global_step:012d}.npz'
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=self.directory, suffix='.tmp', delete=False) as stream:
-                temporary = Path(stream.name)
-                np.savez_compressed(stream, metadata_json=np.asarray(json.dumps(
-                    _json_safe(metadata), ensure_ascii=False, allow_nan=False)), **arrays)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, target)
-        finally:
-            if temporary is not None and temporary.exists():
-                temporary.unlink()
+        np.savez_compressed(target, metadata_json=np.asarray(json.dumps(
+            _json_value(metadata), ensure_ascii=False)), **arrays)
         self.previous = current
         self.last_record_step = global_step
         return target

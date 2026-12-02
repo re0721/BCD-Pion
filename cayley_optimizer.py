@@ -22,8 +22,6 @@ from pion_optimizer import pion_named_weights
 
 def skew_from_coordinates(coordinates, size, indices=None):
     """Construct a real skew matrix from its independent upper entries."""
-    if size < 1 or coordinates.ndim != 1 or coordinates.numel() != size * (size - 1) // 2:
-        raise ValueError('Cayley coordinates must contain the strict upper triangle')
     if indices is None:
         indices = torch.triu_indices(size, size, offset=1, device=coordinates.device)
     upper = coordinates.new_zeros((size, size))
@@ -33,8 +31,6 @@ def skew_from_coordinates(coordinates, size, indices=None):
 
 def cayley_map(skew):
     """Exact dense half-step Cayley map; callers supply a skew matrix."""
-    if skew.ndim != 2 or skew.shape[0] != skew.shape[1]:
-        raise ValueError('Cayley requires a square skew-symmetric matrix')
     identity = torch.eye(skew.shape[0], dtype=skew.dtype, device=skew.device)
     return torch.linalg.solve(identity - 0.5 * skew, identity + 0.5 * skew)
 
@@ -47,8 +43,6 @@ def bilateral_cayley(weight, left_coordinates, right_coordinates,
     systems still have full row/column dimensions, so this is algebraically
     identical to C(A) @ W @ C(B), with no low-rank approximation.
     """
-    if weight.ndim < 2 or not weight.numel() or not weight.is_floating_point():
-        raise ValueError('Cayley requires a nonempty real matrix or convolution weight')
     rows, columns = weight.shape[0], weight.numel() // weight.shape[0]
     # LAPACK/CUDA solve does not support half/bfloat16. Float64 references
     # remain float64, and the effective weight retains its original dtype.
@@ -71,8 +65,6 @@ class CayleyWeight(nn.Module):
 
     def __init__(self, weight):
         super().__init__()
-        if weight.ndim < 2 or not weight.numel() or not weight.is_floating_point():
-            raise ValueError('Cayley requires a nonempty real matrix or convolution weight')
         rows, columns = weight.shape[0], weight.numel() // weight.shape[0]
         self.left_coordinates = nn.Parameter(weight.new_zeros(rows * (rows - 1) // 2))
         self.right_coordinates = nn.Parameter(weight.new_zeros(columns * (columns - 1) // 2))
@@ -170,14 +162,10 @@ def install_cayley(network):
     if existing is not None:
         return existing
     selected = pion_named_weights(network)
-    if not selected:
-        raise ValueError('No hidden Linear/Conv2d weights were found for Cayley')
     selected_by_id = {id(parameter): (name, parameter) for name, parameter in selected}
     modules = []
     for _, module in network.named_modules():
         if isinstance(module, (nn.Linear, nn.Conv2d)) and id(module.weight) in selected_by_id:
-            if parametrize.is_parametrized(module, 'weight'):
-                raise ValueError('Cayley cannot be stacked on an existing weight parametrization')
             modules.append((module, id(module.weight)))
     parameterizations = {identity: CayleyWeight(parameter)
                          for identity, (_, parameter) in selected_by_id.items()}
@@ -200,8 +188,6 @@ def cayley_parameter_groups(network, lr, cayley_lr=None):
     groups to the same Adam/AdamW (or other benchmark optimizer) used for PPO.
     """
     cayley_lr = lr if cayley_lr is None else cayley_lr
-    if any(not math.isfinite(value) or value < 0 for value in (lr, cayley_lr)):
-        raise ValueError('Cayley and PPO learning rates must be finite and non-negative')
     controller = install_cayley(network)
     coordinates = list(controller.coordinate_parameters())
     coordinate_ids = {id(parameter) for parameter in coordinates}

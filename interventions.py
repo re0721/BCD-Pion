@@ -1,7 +1,7 @@
 """Author-RL-derived CBP and official-Dopamine-derived ReDo for PPO networks.
 
-ReDo follows NeuronRecycler in google/dopamine, commit
-5873f5494ee0c2d7c016d0ab2ad530354fec59d0, dopamine/labs/redo/weight_recyclers.py.
+ReDo follows NeuronRecycler in google/dopamine,
+dopamine/labs/redo/weight_recyclers.py.
 The PPO scheduling/sampling adaptation is implemented in agent.py.
 """
 import math
@@ -84,8 +84,6 @@ class _FeatureRecorder:
     """
 
     def __init__(self, model: nn.Module, n_analysis_samples: int) -> None:
-        if n_analysis_samples <= 0:
-            raise ValueError("n_analysis_samples must be positive")
 
         self.model = model
         self.n_analysis_samples = int(n_analysis_samples)
@@ -105,10 +103,6 @@ class _FeatureRecorder:
                 )
                 if _layers_are_compatible(current[1], following[1])
             ]
-        if not compatible_pairs:
-            raise ValueError(
-                "CBP/ReDo require at least one compatible Conv2d/Linear layer pair"
-            )
 
         self.hidden_layers = [pair[0] for pair in compatible_pairs]
         self.outgoing_layers = [tuple(pair[1]) for pair in compatible_pairs]
@@ -132,19 +126,13 @@ class _FeatureRecorder:
             if isinstance(layer, nn.Conv2d) and isinstance(consumer, nn.Linear):
                 # Flatten preserves CHW ordering: aggregate each channel over
                 # its spatial positions, not each flattened pixel separately.
-                if current.shape[-1] != consumer.in_features:
-                    raise ValueError(f"Unexpected flattened feature shape for {name}")
                 spatial_size = consumer.in_features // count
                 magnitude = current.reshape(-1, count, spatial_size).abs().mean(dim=2)
             elif isinstance(layer, nn.Conv2d):
                 if current.ndim == 3:
                     current = current.unsqueeze(0)
-                if current.ndim != 4 or current.shape[1] != count:
-                    raise ValueError(f"Unexpected convolutional feature shape for {name}")
                 magnitude = current.abs().mean(dim=(2, 3))
             else:
-                if current.ndim == 0 or current.shape[-1] != count:
-                    raise ValueError(f"Unexpected linear feature shape for {name}")
                 magnitude = current.abs().reshape(-1, count)
 
             previous = self.features.get(name)
@@ -167,7 +155,7 @@ class ContinualBackprop(_FeatureRecorder):
     """Author RL/PPO GnT contribution utility and replacement procedure.
 
     Reference: shibhansh/loss-of-plasticity, commit
-    a6b79580d85f3025bdb601566d3627c5f489f13b, lop/algos/gnt.py,
+    lop/algos/gnt.py,
     as called by lop/algos/rl/ppo.py and lop/rl/run_ppo.py.
 
     Capture the complete current optimizer minibatch, update contribution
@@ -194,14 +182,6 @@ class ContinualBackprop(_FeatureRecorder):
         hidden_activation: str = "tanh",
         accumulate: bool = False,
     ) -> None:
-        if not 0.0 <= replacement_rate <= 1.0:
-            raise ValueError("replacement_rate must be in [0, 1]")
-        if maturity_threshold < 0:
-            raise ValueError("maturity_threshold must be non-negative")
-        if not 0.0 <= decay_rate < 1.0:
-            raise ValueError("decay_rate must be in [0, 1)")
-        if init not in ("lecun", "default", "xavier", "kaiming"):
-            raise ValueError("Unsupported CBP replacement initialization")
 
         super().__init__(model, n_analysis_samples)
         self.replacement_rate = float(replacement_rate)
@@ -247,17 +227,11 @@ class ContinualBackprop(_FeatureRecorder):
                 return
             current = inputs[0].detach()
             if isinstance(layer, nn.Conv2d) and isinstance(consumer, nn.Linear):
-                if current.shape[-1] != consumer.in_features:
-                    raise ValueError(f"Unexpected flattened feature shape for {name}")
                 current = current.reshape(-1, count, consumer.in_features // count)
             elif isinstance(layer, nn.Conv2d):
                 if current.ndim == 3:
                     current = current.unsqueeze(0)
-                if current.ndim != 4 or current.shape[1] != count:
-                    raise ValueError(f"Unexpected convolutional feature shape for {name}")
             else:
-                if current.ndim == 0 or current.shape[-1] != count:
-                    raise ValueError(f"Unexpected linear feature shape for {name}")
                 current = current.reshape(-1, count)
             # No rollout history, overlapping window, or minibatch truncation.
             self.features[name] = current
@@ -393,10 +367,6 @@ bias moments so stale Adam state does not immediately undo a bias reset.
         threshold: float = 0.01,
         n_analysis_samples: int = 512,
     ) -> None:
-        if period <= 0:
-            raise ValueError("period must be positive")
-        if threshold < 0.0:
-            raise ValueError("threshold must be non-negative")
 
         super().__init__(model, n_analysis_samples)
         self.period = int(period)

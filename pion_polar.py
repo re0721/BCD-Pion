@@ -35,13 +35,7 @@ def _polar_express_block(matrix, full_dimension):
     complement must follow the same polynomials; it is not generally one
     after a fixed number of iterations.
     """
-    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or not matrix.numel():
-        raise ValueError('Pion Polar Express requires a nonempty square matrix')
-    if matrix.dtype not in (torch.float32, torch.float64):
-        raise ValueError('Pion Polar Express requires float32 or float64 work precision')
     complement_dimension = full_dimension - matrix.shape[0]
-    if complement_dimension < 0:
-        raise ValueError('Full rotation dimension cannot be smaller than its reduced block')
     normalizer = (matrix.square().sum() + complement_dimension).sqrt() * 1.01 + 1e-7
     x = matrix / normalizer
     rho = normalizer.reciprocal() if complement_dimension else None

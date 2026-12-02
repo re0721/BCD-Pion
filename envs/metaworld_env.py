@@ -46,7 +46,8 @@ class MetaWorldSingleEnvSequence:
         normalize_avg_coef: To be used in the moving avg
         reset_obs_stats: If True, resets the observation normalization stats every time the task changes
         goal_hidden: If True, the agent does not observe the goal location
-        change_when_solved: Change to the next task whenever the agent receives above 90% success 5 times in a row.
+        change_when_solved: Use this wrapper's _check_solved_task criterion
+            (five evaluations, each success rate >= 0.799).
         '''
 
         self.base_task_name = base_task_name
@@ -94,8 +95,11 @@ class MetaWorldSingleEnvSequence:
         return obs, info
 
     def make_task(self):
+        if self.env is not None:
+            self.env.close()
         self.current_seed += 100
         self.task_counter += 1
+        self.eval_success_history = []
 
         if self.env_sequence is not None:
             if self.env_sequence[-2:].isnumeric(): # we expect something like "set15" or "set3"
@@ -116,6 +120,7 @@ class MetaWorldSingleEnvSequence:
         self.env.observation_space.seed(self.current_seed)
 
         if self.obs_mean is None or self.reset_obs_stats:
+            self.obs_count = 1e-4
             self.obs_mean = np.zeros(self.env.observation_space.shape)
 
             if self.bias_correction:
@@ -210,10 +215,11 @@ class MetaWorldSingleEnvSequence:
         agent.train()
         eval_results['episodic_returns'] = episodic_returns
         eval_results['successes'] = test_env.pop_successes()
+        test_env.close()
 
         if self.change_when_solved:
             self.eval_success_history.append(np.mean(eval_results['successes']))
-            self._change_task_next_step = True
+            self._change_task_next_step = self._check_solved_task()
         return eval_results
 
     def _update_obs_statistics(self, obs):
@@ -260,7 +266,6 @@ class MetaWorldSingleEnvSequence:
             obs_mean = self.obs_mean
             obs_var = self.obs_var
         normalized_obs = (obs - obs_mean) / (np.sqrt(obs_var) + 1e-8)
-        normalized_obs = np.clip(normalized_obs, -10, 10)
         return normalized_obs
 
     def _check_solved_task(self):

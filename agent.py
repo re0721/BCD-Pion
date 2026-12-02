@@ -21,23 +21,13 @@ from regularizers import SpectralRegularizer, isometry_penalty, InitSpectrumRegu
 from interventions import ContinualBackprop, ReDo
 from pion_optimizer import build_pion_optimizer, pion_named_weights, PION_UPDATE_MODES, PION_GRAD_PREPROCESS, PION_NORM_MODES, PION_SPECTRUM_MODES
 from bcd_pion import BCDLinear, BCDPion, build_bcd_pion_optimizer, convert_hidden_to_bcd
-from pion_initialization import initialize_pion_weights, validate_pion_initialization
+from pion_initialization import initialize_pion_weights
 from pion_init_options import canonicalize_pion_initialization
 from cayley_optimizer import install_cayley, cayley_parameter_groups
 from adam_rms_optimizer import build_adam_rms_optimizer
 from hyperball_optimizer import build_hyperball_optimizer
 
 
-def _validate_parseval_groups(network_type, parseval_num_groups):
-    """Reject grouped Parseval on heterogeneous-width image networks."""
-    groups = int(parseval_num_groups)
-    if groups < 1:
-        raise ValueError('parseval_num_groups must be at least 1')
-    if str(network_type).lower() in ('impala', 'atari') and groups > 1:
-        raise ValueError(
-            'parseval_num_groups > 1 is only supported by fixed-width MLPs; '
-            f"the {network_type} CNN has heterogeneous layer widths"
-        )
 
 
 # torch.manual_seed(5)
@@ -113,33 +103,13 @@ class PPO_Agent:
         self.pion = bool(pion)
         self.cayley = bool(cayley)
         self.cayley_controller = None
-        if self.cayley and self.pion:
-            raise ValueError('Cayley and Pion are separate methods')
-        if self.adam_rms and (self.pion or self.cayley or tuned_adam):
-            raise ValueError('Adam update RMS is a standalone optimizer; incompatible with pion, cayley or tuned_adam')
-        if self.adam_rms and weight_decay:
-            raise ValueError('Adam update RMS does not support weight_decay')
-        if self.adam_rms and not 0 < self.adam_rms_constant < float('inf'):
-            raise ValueError('adam_rms_constant must be finite and positive')
-        if self.hyperball and (self.pion or self.cayley or tuned_adam or self.adam_rms):
-            raise ValueError('Hyperball is a standalone optimizer; incompatible with pion, cayley, tuned_adam or adam_rms')
-        if self.hyperball and weight_decay:
-            raise ValueError('Hyperball does not support weight_decay')
-        if cayley_learning_rate is not None and not self.cayley:
-            raise ValueError('cayley_learning_rate requires cayley=True')
         if self.cayley:
             self.cayley_learning_rate = float(
                 self.learning_rate if cayley_learning_rate is None else cayley_learning_rate
             )
-            if not 0 < self.cayley_learning_rate < float('inf'):
-                raise ValueError('cayley_learning_rate must be finite and positive')
             self.cayley_init = canonicalize_pion_initialization(cayley_init)
             self.cayley_init_gain = cayley_init_gain
             self.cayley_init_std = float(cayley_init_std)
-            validate_pion_initialization(
-                self.cayley_init, gain=self.cayley_init_gain,
-                std=self.cayley_init_std, init_gain=init_gain,
-            )
         self.pion_rms_constant = float(pion_rms_constant)
         self.pion_exponential = str(pion_exponential)
         self.pion_init = str(pion_init)
@@ -167,74 +137,10 @@ class PPO_Agent:
         self.bcd_rho_max = float(bcd_rho_max)
         self.bcd_couple_lr = None if bcd_couple_lr is None else float(bcd_couple_lr)
         self.bcd_couple_every = int(bcd_couple_every)
-        if self.bcd_pion:
-            if self.pion or self.cayley or self.tuned_adam or self.adam_rms or self.hyperball:
-                raise ValueError('BCD-Pion is a standalone optimizer; incompatible with pion/cayley/tuned_adam/adam_rms/hyperball')
-            if self.bcd_mode not in ('bilateral', 'alternate', 'left_only', 'right_only'):
-                raise ValueError('bcd_mode must be bilateral/alternate/left_only/right_only')
-            if not 0 <= self.bcd_sigma_min < self.bcd_sigma_max:
-                raise ValueError('bcd requires 0 <= sigma_min < sigma_max')
-            if not 0 < self.bcd_rho_max < 1:
-                raise ValueError('bcd requires 0 < rho_max < 1')
         if self.pion:
             self.pion_init = canonicalize_pion_initialization(self.pion_init)
-            if not 0 < self.pion_rms_constant < float('inf'):
-                raise ValueError('pion_rms_constant must be finite and positive')
-            if self.pion_exponential not in ('taylor2', 'taylor4', 'exact', 'cayley', 'polar_express'):
-                raise ValueError('pion_exponential must be taylor2, taylor4, exact, cayley or polar_express')
-            if self.pion_mode not in PION_UPDATE_MODES:
-                raise ValueError('pion_mode must be one of ' + ', '.join(PION_UPDATE_MODES))
-            if self.pion_grad_preprocess not in PION_GRAD_PREPROCESS:
-                raise ValueError('pion_grad_preprocess must be one of ' + ', '.join(PION_GRAD_PREPROCESS))
-            if self.pion_norm_mode not in PION_NORM_MODES:
-                raise ValueError('pion_norm_mode must be one of ' + ', '.join(PION_NORM_MODES))
-            if self.pion_norm_mode == 'relative' and not 0 < self.pion_rho < float('inf'):
-                raise ValueError('pion_rho must be finite and positive for relative norm')
-            if self.pion_spectrum_mode not in PION_SPECTRUM_MODES:
-                raise ValueError('pion_spectrum_mode must be one of ' + ', '.join(PION_SPECTRUM_MODES))
-            if self.pion_spectrum_mode != 'fixed' and self.pion_spectral_clip_alpha > 0:
-                raise ValueError('pion_spectrum_mode and pion_spectral_clip_alpha are mutually exclusive')
-            if self.pion_spectrum_mode == 'learnable' and not (0 <= self.pion_sigma_min < self.pion_sigma_max < float('inf')):
-                raise ValueError('pion learnable spectrum requires 0 <= pion_sigma_min < pion_sigma_max')
-            validate_pion_initialization(
-                self.pion_init, gain=self.pion_init_gain,
-                std=self.pion_init_std, init_gain=init_gain,
-            )
-            if self.pion_head_lr is not None and not 0 < self.pion_head_lr < float('inf'):
-                raise ValueError('pion_head_lr must be finite and positive')
-            if self.pion_clip_lr is not None and not 0 < self.pion_clip_lr < float('inf'):
-                raise ValueError('pion_clip_lr must be finite and positive')
-        if self.pion or self.cayley or self.bcd_pion:
-            # Pion 的 adamw 梯度预处理需要 weight_decay（解耦权重衰减）；其余 pion/cayley/bcd 仍拒绝。
-            weight_decay_conflict = weight_decay
-            if self.pion and self.pion_grad_preprocess == 'adamw':
-                weight_decay_conflict = 0.0
-            conflicts = {
-                'weight_decay': weight_decay_conflict, 'parseval_reg': parseval_reg,
-                'iso_reg': iso_reg, 'spectral_reg': spectral_reg,
-                'cbp_replacement_rate': cbp_replacement_rate,
-                'redo_threshold': redo_threshold is not None,
-                'perturb': perturb, 'regen': regen,
-                'regen_wasserstein': regen_wasserstein,
-                'add_diag_layer': add_diag_layer,
-                'learnable_input_scale': learnable_input_scale,
-                'layer_norm': layer_norm,
-                'layer_norm_no_params': layer_norm_no_params,
-                'parseval_norm': parseval_norm,
-                'parseval_last_layer': parseval_last_layer,
-            }
-            enabled = [name for name, value in conflicts.items() if value]
-            if enabled:
-                method = 'Cayley' if self.cayley else ('BCD-Pion' if self.bcd_pion else 'Pion')
-                raise ValueError(method + ' is a standalone method; incompatible options: '
-                                 + ', '.join(enabled))
         self.parseval_reg = parseval_reg
         self.parseval_norm = parseval_norm
-        if parseval_last_layer:
-            raise ValueError(
-                'parseval_last_layer=True is unsupported: Parseval regularization '
-                'applies to hidden layers only'
-            )
         self.parseval_last_layer = False
         self.parseval_num_groups = parseval_num_groups
         self.iso_reg = iso_reg
@@ -242,11 +148,7 @@ class PPO_Agent:
         self.spectral_reg_k = spectral_reg_k
         self.spectral_reg_power_iterations = spectral_reg_power_iterations
         self.init_spectrum_reg = init_spectrum_reg
-        if float(rpo_alpha) != 0.0:
-            raise ValueError(
-                'rpo_alpha must be 0: this project is configured for PPO-only experiments'
-            )
-        self.rpo_alpha = 0.0
+        self.rpo_alpha = rpo_alpha
 
         cbp_replacement_rate = 0.0 if cbp_replacement_rate is None else cbp_replacement_rate
         self.perturb = perturb  # for shrink-and-perturb. Shrink is implemented through weight decay
@@ -296,7 +198,6 @@ class PPO_Agent:
             self.image_obs
             and self.network_type.lower() in ('impala', 'atari')
         )
-        _validate_parseval_groups(self.network_type, self.parseval_num_groups)
 
         self.agent_networks = AgentNetworks(env.env, network_type, layer_norm=self.layer_norm, layer_norm_no_params=self.layer_norm_no_params,
                                             rpo_alpha=self.rpo_alpha, weight_init=self.weight_init, init_gain=self.init_gain,
@@ -512,11 +413,6 @@ class PPO_Agent:
         ).reshape(-1)
         if next_done_array.size == 1 and self.num_envs > 1:
             next_done_array = np.repeat(next_done_array, self.num_envs)
-        if next_done_array.size != self.num_envs:
-            raise ValueError(
-                f'Expected {self.num_envs} done flags, got '
-                f'{next_done_array.size}'
-            )
         next_done = torch.as_tensor(
             next_done_array, dtype=torch.float32, device=self.device
         )
@@ -595,175 +491,177 @@ class PPO_Agent:
                 end = start + self.minibatch_size
                 mb_inds = b_inds[start:end]
 
-                if self.cayley_controller is not None:
-                    self.cayley_controller.begin_minibatch()
-                for handler in self.cbp_handlers:
-                    handler.begin_minibatch()
-                try:
-                    if self.discrete_action_space:
-                        _, newlogprob, entropy, newvalue = self.agent_networks.get_action_and_value(
-                            b_obs[mb_inds], b_actions.long()[mb_inds]
-                        )
-                    else:
-                        _, newlogprob, entropy, newvalue = self.agent_networks.get_action_and_value(
-                            b_obs[mb_inds], b_actions[mb_inds]
-                        )
-                finally:
+                def minibatch_loss(record=True):
+                    if self.cayley_controller is not None:
+                        self.cayley_controller.begin_minibatch()
                     for handler in self.cbp_handlers:
-                        handler.end_minibatch()
-
-                logratio = newlogprob - b_logprobs[mb_inds]
-                ratio = logratio.exp()
-
-                with torch.no_grad():
-                    # calculate approx_kl http://joschu.net/blog/kl-approx.html
-                    old_approx_kl = (-logratio).mean()
-                    approx_kl = ((ratio - 1) - logratio).mean()
-                    clipfracs += [((ratio - 1.0).abs() > self.clip_coef).float().mean().item()]
-
-                mb_advantages = b_advantages[mb_inds]
-                if self.advantage_normalization_scope == 'minibatch':
-                    mb_advantages = (mb_advantages - mb_advantages.mean()) / (mb_advantages.std() + 1e-8)
-
-                # Policy loss
-                pg_loss1 = -mb_advantages * ratio
-                pg_loss2 = -mb_advantages * torch.clamp(ratio, 1 - self.clip_coef, 1 + self.clip_coef)
-                pg_loss = torch.max(pg_loss1, pg_loss2).mean()
-
-                # Value loss
-                newvalue = newvalue.view(-1)
-                if self.clip_vloss:
-                    v_loss_unclipped = (newvalue - b_returns[mb_inds]) ** 2
-                    v_clipped = b_values[mb_inds] + torch.clamp(
-                        newvalue - b_values[mb_inds],
-                        -self.clip_coef,
-                        self.clip_coef,
-                    )
-                    v_loss_clipped = (v_clipped - b_returns[mb_inds]) ** 2
-                    v_loss_max = torch.max(v_loss_unclipped, v_loss_clipped)
-                    v_loss = 0.5 * v_loss_max.mean()
-                else:
-                    v_loss = 0.5 * ((newvalue - b_returns[mb_inds]) ** 2).mean()
-
-                entropy_loss = entropy.mean()
-                loss = pg_loss - self.ent_coef * entropy_loss + v_loss * self.vf_coef
-
-                ##### Parseval reg
-                if self.parseval_reg > 0:
-                    def parseval_reg_network(named_parameters):
-                        loss_reg = 0
-
-                        for name, param in named_parameters:
-                            if 'weight' in name and 'orthog' in name and param.requires_grad:
-                                # print(self.init_gain)
-                                if self.init_gain is None:
-                                    scale = 2 # sqrt(2)**2
-                                else:
-                                    scale = self.init_gain **2
-
-                                temp_par = param.reshape(param.shape[0], -1)
-                                if self.parseval_norm:
-                                    temp_par = temp_par / torch.norm(
-                                        temp_par, dim=1, keepdim=True
-                                    ).clamp_min(1e-12)
-
-                                # weight matrices right multiply by their inputs
-                                if self.parseval_num_groups == 1:
-                                    loss_reg = loss_reg + torch.norm(
-                                        torch.matmul(temp_par, temp_par.t()) - scale * torch.eye(
-                                            temp_par.shape[0], device=temp_par.device, dtype=temp_par.dtype
-                                        ),
-                                        p='fro') ** 2
-                                elif self.parseval_num_groups > 1:
-                                    if self.net_width % self.parseval_num_groups != 0:
-                                        raise AssertionError(
-                                            f'net_width ({self.net_width}) has to be divisible by parseval_num_groups ({self.parseval_num_groups})')
-
-                                    neuron_group_size = self.net_width // self.parseval_num_groups
-                                    mask_matrix = create_block_diag_matrix(
-                                        neuron_group_size, self.parseval_num_groups
-                                    ).to(device=temp_par.device, dtype=temp_par.dtype)
-
-                                    loss_reg = loss_reg + torch.norm(
-                                        mask_matrix * torch.matmul(temp_par, temp_par.t()) - scale * torch.eye(
-                                            temp_par.shape[0], device=temp_par.device, dtype=temp_par.dtype
-                                        ),
-                                        p='fro') ** 2
-                        return loss_reg
-
-                    parseval_penalty = sum(
-                        parseval_reg_network(network.named_parameters())
-                        for network in self.regularization_networks
-                    )
-                    loss = (
-                        loss
-                        + self.parseval_reg
-                        * (64 / self.net_width) ** 2
-                        * parseval_penalty
-                    )
-
-                    #  (self.net_width / 64) This factor is used since the original parseval_reg was tuned for width 64
-                #####
-
-                if self.iso_reg > 0:
-                    loss = loss + self.iso_reg * isometry_penalty(
-                        self.regularization_networks
-                    )
-
-                if self.spectral_regularizer is not None:
-                    loss = loss + self.spectral_reg * self.spectral_regularizer()
-
-                if self.init_spectrum_regularizer is not None:
-                    loss = loss + self.init_spectrum_reg * self.init_spectrum_regularizer()
-
-                if self.regen > 0:  # add regenerative regularization
-                    loss_regen = 0
-                    # two versions: standard or wasserstein (sorted parameters)
-                    if not self.regen_wasserstein:
-                        # standard
-                        initial_networks = (
-                            self.agent_networks_init.regularization_networks()
-                        )
-                        for network, initial_network in zip(
-                            self.regularization_networks, initial_networks
-                        ):
-                            for param, param_init in zip(
-                                network.parameters(), initial_network.parameters()
-                            ):
-                                loss_regen = (
-                                    loss_regen
-                                    + torch.linalg.vector_norm(param - param_init) ** 2
-                                    / param.numel()
-                                )
-
-                    else:
-                        # wasserstein version: for each layer, sort params after flattening
-                        # a little unclear how to do this with layer norm or the bias units
-                        # well, I'm doing it the straightforward way and just applying it directly
-                        def compute_regen_wasserstein(parameters, parameters_init):
-                            loss_regen_wass = 0
-                            for param, param_init in zip(parameters, parameters_init):
-                                sorted_param, _ = param.view(-1).sort()
-                                sorted_param_init, _ = param_init.view(-1).sort()
-                                loss_regen_wass = loss_regen_wass + torch.linalg.vector_norm(
-                                    sorted_param - sorted_param_init) ** 2 / param.numel()
-
-                            return loss_regen_wass
-
-                        initial_networks = (
-                            self.agent_networks_init.regularization_networks()
-                        )
-                        for network, initial_network in zip(
-                            self.regularization_networks, initial_networks
-                        ):
-                            loss_regen = loss_regen + compute_regen_wasserstein(
-                                network.parameters(), initial_network.parameters()
+                        handler.begin_minibatch()
+                    try:
+                        if self.discrete_action_space:
+                            _, newlogprob, entropy, newvalue = self.agent_networks.get_action_and_value(
+                                b_obs[mb_inds], b_actions.long()[mb_inds]
                             )
-                    loss = loss + self.regen * loss_regen
+                        else:
+                            _, newlogprob, entropy, newvalue = self.agent_networks.get_action_and_value(
+                                b_obs[mb_inds], b_actions[mb_inds]
+                            )
+                    finally:
+                        for handler in self.cbp_handlers:
+                            handler.end_minibatch()
+
+                    logratio = newlogprob - b_logprobs[mb_inds]
+                    ratio = logratio.exp()
+
+                    with torch.no_grad():
+                        # calculate approx_kl http://joschu.net/blog/kl-approx.html
+                        old_approx_kl = (-logratio).mean()
+                        approx_kl = ((ratio - 1) - logratio).mean()
+                        if record:
+                            clipfracs.append(((ratio - 1.0).abs() > self.clip_coef).float().mean().item())
+
+                    mb_advantages = b_advantages[mb_inds]
+                    if self.advantage_normalization_scope == 'minibatch':
+                        mb_advantages = (mb_advantages - mb_advantages.mean()) / (mb_advantages.std() + 1e-8)
+
+                    # Policy loss
+                    pg_loss1 = -mb_advantages * ratio
+                    pg_loss2 = -mb_advantages * torch.clamp(ratio, 1 - self.clip_coef, 1 + self.clip_coef)
+                    pg_loss = torch.max(pg_loss1, pg_loss2).mean()
+
+                    # Value loss
+                    newvalue = newvalue.view(-1)
+                    if self.clip_vloss:
+                        v_loss_unclipped = (newvalue - b_returns[mb_inds]) ** 2
+                        v_clipped = b_values[mb_inds] + torch.clamp(
+                            newvalue - b_values[mb_inds],
+                            -self.clip_coef,
+                            self.clip_coef,
+                        )
+                        v_loss_clipped = (v_clipped - b_returns[mb_inds]) ** 2
+                        v_loss_max = torch.max(v_loss_unclipped, v_loss_clipped)
+                        v_loss = 0.5 * v_loss_max.mean()
+                    else:
+                        v_loss = 0.5 * ((newvalue - b_returns[mb_inds]) ** 2).mean()
+
+                    entropy_loss = entropy.mean()
+                    loss = pg_loss - self.ent_coef * entropy_loss + v_loss * self.vf_coef
+
+                    ##### Parseval reg
+                    if self.parseval_reg > 0:
+                        def parseval_reg_network(named_parameters):
+                            loss_reg = 0
+
+                            for name, param in named_parameters:
+                                if 'weight' in name and 'orthog' in name and param.requires_grad:
+                                    # print(self.init_gain)
+                                    if self.init_gain is None:
+                                        scale = 2 # sqrt(2)**2
+                                    else:
+                                        scale = self.init_gain **2
+
+                                    temp_par = param.reshape(param.shape[0], -1)
+                                    if self.parseval_norm:
+                                        temp_par = temp_par / torch.norm(
+                                            temp_par, dim=1, keepdim=True
+                                        ).clamp_min(1e-12)
+
+                                    # weight matrices right multiply by their inputs
+                                    if self.parseval_num_groups == 1:
+                                        loss_reg = loss_reg + torch.norm(
+                                            torch.matmul(temp_par, temp_par.t()) - scale * torch.eye(
+                                                temp_par.shape[0], device=temp_par.device, dtype=temp_par.dtype
+                                            ),
+                                            p='fro') ** 2
+                                    elif self.parseval_num_groups > 1:
+
+                                        neuron_group_size = self.net_width // self.parseval_num_groups
+                                        mask_matrix = create_block_diag_matrix(
+                                            neuron_group_size, self.parseval_num_groups
+                                        ).to(device=temp_par.device, dtype=temp_par.dtype)
+
+                                        loss_reg = loss_reg + torch.norm(
+                                            mask_matrix * torch.matmul(temp_par, temp_par.t()) - scale * torch.eye(
+                                                temp_par.shape[0], device=temp_par.device, dtype=temp_par.dtype
+                                            ),
+                                            p='fro') ** 2
+                            return loss_reg
+
+                        parseval_penalty = sum(
+                            parseval_reg_network(network.named_parameters())
+                            for network in self.regularization_networks
+                        )
+                        loss = (
+                            loss
+                            + self.parseval_reg
+                            * (64 / self.net_width) ** 2
+                            * parseval_penalty
+                        )
+
+                        #  (self.net_width / 64) This factor is used since the original parseval_reg was tuned for width 64
+                    #####
+
+                    if self.iso_reg > 0:
+                        loss = loss + self.iso_reg * isometry_penalty(
+                            self.regularization_networks
+                        )
+
+                    if self.spectral_regularizer is not None:
+                        loss = loss + self.spectral_reg * self.spectral_regularizer()
+
+                    if self.init_spectrum_regularizer is not None:
+                        loss = loss + self.init_spectrum_reg * self.init_spectrum_regularizer()
+
+                    if self.regen > 0:  # add regenerative regularization
+                        loss_regen = 0
+                        # two versions: standard or wasserstein (sorted parameters)
+                        if not self.regen_wasserstein:
+                            # standard
+                            initial_networks = (
+                                self.agent_networks_init.regularization_networks()
+                            )
+                            for network, initial_network in zip(
+                                self.regularization_networks, initial_networks
+                            ):
+                                for param, param_init in zip(
+                                    network.parameters(), initial_network.parameters()
+                                ):
+                                    loss_regen = (
+                                        loss_regen
+                                        + torch.linalg.vector_norm(param - param_init) ** 2
+                                        / param.numel()
+                                    )
+
+                        else:
+                            # wasserstein version: for each layer, sort params after flattening
+                            # a little unclear how to do this with layer norm or the bias units
+                            # well, I'm doing it the straightforward way and just applying it directly
+                            def compute_regen_wasserstein(parameters, parameters_init):
+                                loss_regen_wass = 0
+                                for param, param_init in zip(parameters, parameters_init):
+                                    sorted_param, _ = param.view(-1).sort()
+                                    sorted_param_init, _ = param_init.view(-1).sort()
+                                    loss_regen_wass = loss_regen_wass + torch.linalg.vector_norm(
+                                        sorted_param - sorted_param_init) ** 2 / param.numel()
+
+                                return loss_regen_wass
+
+                            initial_networks = (
+                                self.agent_networks_init.regularization_networks()
+                            )
+                            for network, initial_network in zip(
+                                self.regularization_networks, initial_networks
+                            ):
+                                loss_regen = loss_regen + compute_regen_wasserstein(
+                                    network.parameters(), initial_network.parameters()
+                                )
+                        loss = loss + self.regen * loss_regen
 
 
-                #####
+                    #####
 
+                    return loss, pg_loss, v_loss, entropy_loss, old_approx_kl, approx_kl
+
+                loss, pg_loss, v_loss, entropy_loss, old_approx_kl, approx_kl = minibatch_loss()
                 self.optimizer.zero_grad()
                 loss.backward()
                 gradient_norm = nn.utils.clip_grad_norm_(self.agent_networks.parameters(), self.max_grad_norm)
@@ -773,7 +671,16 @@ class PPO_Agent:
                     self._cayley_log_grad_scale = torch.clamp(
                         self.max_grad_norm / (gradient_norm.detach() + 1e-6), max=1.0
                     )
-                self.optimizer.step()
+                if self.bcd_pion:
+                    def refresh_bcd_gradient():
+                        self.optimizer.zero_grad()
+                        current_loss = minibatch_loss(record=False)[0]
+                        current_loss.backward()
+                        nn.utils.clip_grad_norm_(self.agent_networks.parameters(), self.max_grad_norm)
+                        return current_loss
+                    self.optimizer.step(refresh=refresh_bcd_gradient)
+                else:
+                    self.optimizer.step()
 
                 ### Add noise for shrink-and-perturb
                 if self.perturb > 0:
@@ -888,10 +795,6 @@ CBP's minibatch statistics must not include this extra diagnostic forward.
                     self.agent_networks.forward_for_interventions(
                         observations[indices[start:start + self.minibatch_size]]
                     )
-            except Exception:
-                for handler in self.redo_handlers:
-                    handler.features.clear()
-                raise
             finally:
                 for handler, enabled in capture_states:
                     handler.set_capture_enabled(enabled)
@@ -955,7 +858,7 @@ CBP's minibatch statistics must not include this extra diagnostic forward.
 
         gradients = dict(self.cayley_controller.named_effective_gradients())
         global_names = {id(module): name for name, module in self.agent_networks.named_modules()}
-        scale = getattr(self, '_cayley_log_grad_scale', 1.0)
+        scale = self._cayley_log_grad_scale
         result, seen = [], set()
         for name, module in network.named_modules():
             if 'parametrizations' in name.split('.'):
@@ -966,17 +869,13 @@ CBP's minibatch statistics must not include this extra diagnostic forward.
                 if id(original) not in seen:
                     seen.add(id(original))
                     weight = module.weight.detach().clone().requires_grad_(True)
-                    gradient = gradients.get(global_names[id(module)] + '.weight')
-                    weight.grad = (torch.zeros_like(weight) if gradient is None else gradient * scale)
+                    gradient = gradients[global_names[id(module)] + '.weight']
+                    weight.grad = gradient * scale
                     result.append((prefix + 'weight', weight))
             for local_name, parameter in module.named_parameters(recurse=False):
                 if id(parameter) in seen or not parameter.requires_grad:
                     continue
                 seen.add(id(parameter))
-                if parameter.grad is None:
-                    proxy = parameter.detach().requires_grad_(True)
-                    proxy.grad = torch.zeros_like(proxy)
-                    parameter = proxy
                 result.append((prefix + local_name, parameter))
         return result
 
@@ -989,6 +888,8 @@ CBP's minibatch statistics must not include this extra diagnostic forward.
         }
         if lightweight:
             return logged_values
+        if self.bcd_pion:
+            return self._bcd_log_quantities(logged_values)
         extra_layers = self.layer_norm
         with torch.no_grad():
             actor_parameters = (
@@ -1005,14 +906,14 @@ CBP's minibatch statistics must not include this extra diagnostic forward.
             actor_grads = []
             for name, param in actor_parameters:
                 if param.requires_grad:
-                    actor_grads.append(param.grad.view(-1))
+                    actor_grads.append(param.grad.reshape(-1))
             actor_grads = torch.cat(actor_grads)
             actor_norm = torch.linalg.vector_norm(actor_grads, ord=2)
 
             critic_grads = []
             for name, param in critic_parameters:
                 if param.requires_grad:
-                    critic_grads.append(param.grad.view(-1))
+                    critic_grads.append(param.grad.reshape(-1))
             critic_grads = torch.cat(critic_grads)
             critic_norm = torch.linalg.vector_norm(critic_grads, ord=2)
 
@@ -1025,8 +926,8 @@ CBP's minibatch statistics must not include this extra diagnostic forward.
             for name, param in actor_parameters:
                 if 'weight' in name and 'linear' in name:
                     # print("SHAPE", torch.atleast_2d(param.grad).shape)
-                    grad_singular_values = _safe_svd_singular_values(param.grad)
-                    singular_values = _safe_svd_singular_values(param)
+                    grad_singular_values = _svd_singular_values(param.grad)
+                    singular_values = _svd_singular_values(param)
 
                     actor_gradient_singular_values.append(grad_singular_values.cpu().numpy())
                     actor_singular_values.append(singular_values.cpu().numpy())
@@ -1035,8 +936,8 @@ CBP's minibatch statistics must not include this extra diagnostic forward.
             critic_singular_values = []
             for name, param in critic_parameters:
                 if 'weight' in name and 'linear' in name:
-                    grad_singular_values = _safe_svd_singular_values(param.grad)
-                    singular_values = _safe_svd_singular_values(param)
+                    grad_singular_values = _svd_singular_values(param.grad)
+                    singular_values = _svd_singular_values(param)
 
                     critic_gradient_singular_values.append(grad_singular_values.cpu().numpy())
                     critic_singular_values.append(singular_values.cpu().numpy())
@@ -1136,14 +1037,56 @@ CBP's minibatch statistics must not include this extra diagnostic forward.
 
         return logged_values
 
+    @torch.no_grad()
+    def _bcd_log_quantities(self, logged_values):
+        """Physical weight metrics and explicitly named coordinate gradients."""
+        logged_values['bcd_gradient_coordinates'] = 'trainable_factors_and_Adam_parameters'
+        for role, branch in (('actor', self.agent_networks.actor_mean),
+                             ('critic', self.agent_networks.critic)):
+            parameters = [(name, p) for name, p in branch.named_parameters() if p.requires_grad]
+            gradients = torch.cat([p.grad.reshape(-1) for _, p in parameters])
+            logged_values[f'{role}_grad_norm'] = gradients.norm().item()
+            logged_values[f'{role}_grad_singular_value_names'] = [name for name, _ in parameters]
+            logged_values[f'{role}_grad_singular_values'] = [
+                _svd_singular_values(p.grad).cpu().numpy() for _, p in parameters
+            ]
+            layers = [(name, m) for name, m in branch.named_modules()
+                      if isinstance(m, (nn.Linear, BCDLinear))]
+            weights = [m.weight for _, m in layers]
+            spectra = [torch.linalg.svdvals(w) for w in weights]
+            logged_values[f'{role}_param_singular_value_names'] = [name for name, _ in layers]
+            logged_values[f'{role}_param_singular_values'] = [s.cpu().numpy() for s in spectra]
+            logged_values[f'{role}_weight_norms'] = [w.norm().item() for w in weights]
+            logged_values[f'{role}_bias_norms'] = [m.bias.norm().item() for _, m in layers
+                                                  if m.bias is not None]
+            logged_values[f'{role}_matrix_stable_rank'] = [
+                (s.square().sum()/s[0].square()).item() for s in spectra
+            ]
+            similarities = []
+            for w in weights:
+                if w.shape[0] == 1:
+                    # A single row has no distinct neuron pairs.
+                    similarities.append(0.0)
+                else:
+                    normalized = torch.nn.functional.normalize(w, dim=1)
+                    gram = normalized @ normalized.T
+                    off_diagonal = gram-torch.diag_embed(gram.diagonal())
+                    similarities.append((off_diagonal.square().sum()
+                                         /(w.shape[0]*(w.shape[0]-1))).item())
+            logged_values[f'{role}_cosine_sim'] = similarities
+            logged_values[f'{role}_bcd_amplitudes'] = [
+                m.s.detach().cpu().numpy().copy() for _, m in layers if isinstance(m, BCDLinear)
+            ]
+            logged_values[f'{role}_bcd_coupling_norms'] = [
+                torch.linalg.svdvals(m.R).max().item() for _, m in layers
+                if isinstance(m, BCDLinear) and m.couple
+            ]
+        return logged_values
 
-def _safe_svd_singular_values(param):
-    """Singular values via torch.svd; retry with a tiny jitter if gesdd fails
-    to converge on repeated singular values (flat-spectrum orthogonal init)."""
-    try:
-        return torch.svd(torch.atleast_2d(param))[1]
-    except Exception:
-        return torch.svd(torch.atleast_2d(param + 1e-6 * torch.randn_like(param)))[1]
+
+def _svd_singular_values(param):
+    """Singular values of the unmodified parameter or gradient."""
+    return torch.linalg.svdvals(torch.atleast_2d(param))
 
 
 def orthogonal_layer_init(layer, gain=np.sqrt(2), bias_const=0.0):
@@ -1276,10 +1219,6 @@ class ImpalaEncoder(nn.Module):
         layer_norm_no_params=False,
     ):
         super().__init__()
-        if len(observation_shape) != 3:
-            raise ValueError(
-                f"IMPALA expects CHW observations, got {observation_shape}"
-            )
 
         in_channels = observation_shape[0]
         self.encoder = nn.Sequential(OrderedDict([
@@ -1340,11 +1279,6 @@ class AtariNatureEncoder(nn.Module):
 
     def __init__(self, observation_shape, weight_init='orthogonal', parseval_reg=0):
         super().__init__()
-        if tuple(observation_shape) != (4, 84, 84):
-            raise ValueError(
-                'Atari Nature CNN expects CHW observations with shape '
-                f'(4, 84, 84), got {tuple(observation_shape)}'
-            )
 
         conv_name = 'conv_orthog' if parseval_reg > 0 else 'conv'
         linear_name = (
@@ -1421,8 +1355,6 @@ class AgentNetworks(nn.Module):
                                                               learnable_input_scale, project_weight_dim,
                                                               discrete_action_space)
         elif network_type.lower() == 'impala':
-            if not discrete_action_space:
-                raise ValueError('The Procgen IMPALA CNN requires a discrete action space')
             self.impala_encoder = ImpalaEncoder(
                 env.observation_space.shape,
                 weight_init=weight_init,
@@ -1443,10 +1375,6 @@ class AgentNetworks(nn.Module):
             nn.init.orthogonal_(self.critic.linear_output.weight, gain=1.0)
             nn.init.zeros_(self.critic.linear_output.bias)
         elif network_type.lower() == 'atari':
-            if not discrete_action_space:
-                raise ValueError('The Atari Nature CNN requires a discrete action space')
-            if layer_norm:
-                raise ValueError('FAME Atari PPO does not use layer normalization')
             self.atari_encoder = AtariNatureEncoder(
                 env.observation_space.shape,
                 weight_init=weight_init,
@@ -1542,10 +1470,6 @@ class AgentNetworks(nn.Module):
             ))
             return tuple(pairs)
 
-        if self.network_type.lower() != 'atari':
-            raise AttributeError(
-                'feature_layer_pairs is only defined for shared image encoders'
-            )
         convolutions = self.atari_encoder.convolutions
         if self.parseval_reg > 0:
             hidden = self.atari_encoder.hidden.linear_orthog_hidden
@@ -1674,7 +1598,6 @@ class AgentNetworks(nn.Module):
         layer_name = 'linear_orthog' if parseval_reg > 0 else 'linear'
 
         if activation == 'crelu':
-            assert num_hidden % 2 == 0
             num_hidden_out = int(num_hidden / 2)
         else:
             num_hidden_out = num_hidden

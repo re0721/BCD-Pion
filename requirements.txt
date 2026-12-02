@@ -1,0 +1,5 @@
+torch
+numpy
+gymnasium[mujoco]>=1.0
+metaworld>=3.0
+packaging

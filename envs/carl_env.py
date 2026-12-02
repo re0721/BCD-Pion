@@ -259,7 +259,6 @@ class CARLSingleEnv:
             obs_mean = self.obs_mean
             obs_var = self.obs_var
         normalized_obs = (obs - obs_mean) / (np.sqrt(obs_var) + 1e-8)
-        normalized_obs = np.clip(normalized_obs, -10, 10)
         return normalized_obs
 
 
@@ -539,7 +538,6 @@ class CARLSequence:
             obs_mean = self.obs_mean
             obs_var = self.obs_var
         normalized_obs = (obs - obs_mean) / (np.sqrt(obs_var) + 1e-8)
-        normalized_obs = np.clip(normalized_obs, -10, 10)
         return normalized_obs
 
 

@@ -6,13 +6,12 @@ boundaries, inspect random generators, or modify saved experiment results.
 
 import json
 import math
-import statistics
 import time
 
 
 def _duration(seconds, *, estimate=False):
     """Format elapsed time (floor) or a remaining-time estimate (ceiling)."""
-    if seconds is None or not math.isfinite(seconds):
+    if seconds is None:
         return "--"
     seconds = max(0.0, seconds)
     seconds = math.ceil(seconds) if estimate else math.floor(seconds)
@@ -34,7 +33,7 @@ def _number(value):
     if value is None:
         return "--"
     value = float(value)
-    return f"{value:.3f}" if math.isfinite(value) else "--"
+    return f"{value:.3f}"
 
 
 class TrainingProgressLogger:
@@ -52,15 +51,6 @@ class TrainingProgressLogger:
         env_name, start_time, interval_seconds=60, warmup_steps=1,
         clock=None, printer=None,
     ):
-        for name, value in (("run_steps", run_steps), ("task_steps", task_steps)):
-            if not math.isfinite(value) or value <= 0 or int(value) != value:
-                raise ValueError(f"{name} must be a positive integer")
-        if not math.isfinite(interval_seconds) or interval_seconds < 0:
-            raise ValueError("interval_seconds must be finite and nonnegative")
-        if not math.isfinite(warmup_steps) or warmup_steps < 0:
-            raise ValueError("warmup_steps must be finite and nonnegative")
-        if not math.isfinite(start_time):
-            raise ValueError("start_time must be finite")
         self.run_steps = int(run_steps)
         self.task_steps = int(task_steps)
         self.task_count = (self.run_steps + self.task_steps - 1) // self.task_steps
@@ -162,18 +152,7 @@ class TrainingProgressLogger:
         _, position, _ = self._position(total_steps, metadata)
         returns = [float(value) for value in episode_returns]
         count = len(returns)
-        finite_returns = bool(returns) and all(math.isfinite(value) for value in returns)
-        # Prefer the training code's summary. Fallbacks use only actual observed
-        # returns and the same sample-standard-deviation convention (ddof=1).
-        fallbacks = {}
-        if finite_returns:
-            fallbacks = {
-                "mean_eval_return": statistics.mean(returns),
-                "std_eval_return": statistics.stdev(returns) if count > 1 else 0.0,
-                "min_eval_return": min(returns),
-                "max_eval_return": max(returns),
-            }
-        values = {key: metrics.get(key, fallbacks.get(key)) for key in (
+        values = {key: metrics[key] for key in (
             "mean_eval_return", "std_eval_return", "min_eval_return", "max_eval_return"
         )}
         std = values["std_eval_return"]

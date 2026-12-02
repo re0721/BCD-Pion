@@ -3,10 +3,8 @@
 import argparse
 from collections.abc import Mapping
 import json
-import os
 from pathlib import Path
 import sys
-import tempfile
 
 
 EFFECTIVE_AGENT_FIELDS = (
@@ -71,8 +69,6 @@ def save_run_configuration(
     records actual constructor-derived sizes and optimizer settings alongside
     the parsed CLI values. It does not alter RNG or optimizer state.
     """
-    if not save_tag or save_tag in ('.', '..') or '/' in save_tag or '\\' in save_tag:
-        raise ValueError('save_tag must be a filename component')
     arguments = dict(vars(args) if isinstance(args, argparse.Namespace) else args)
     effective = {
         name: getattr(agent, name)
@@ -138,22 +134,9 @@ def save_run_configuration(
         'optimizer': optimizer,
         'network': network,
     })
-    # Serialize before touching an existing snapshot so validation failures
-    # cannot replace it with a partial file.
-    serialized = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
     directory = Path(save_path)
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / f'config_{save_tag}.json'
-    temporary_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode='w', encoding='utf-8', dir=directory,
-            prefix=f'.config_{save_tag}.', suffix='.tmp', delete=False,
-        ) as handle:
-            temporary_path = Path(handle.name)
-            handle.write(serialized + '\n')
-        os.replace(temporary_path, destination)
-    finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
+    destination.write_text(serialized + '\n', encoding='utf-8')
     return destination

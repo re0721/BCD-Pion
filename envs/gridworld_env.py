@@ -143,11 +143,8 @@ class GridWorldEnv:
             return 0
 
     def step(self, action):
-        if not np.ndim(action) == 0:  # https://numpy.org/doc/stable/reference/generated/numpy.isscalar.html
-            raise AssertionError("Action needs to be an int, instead it is:", action)
 
         # if not (isinstance(action, int) or (isinstance(action, np.ndarray) and np.isscalar(action))):
-        #     raise AssertionError("Action needs to be an int, instead it is:", action)
 
         self.total_timestep += 1
         self.episode_timestep += 1

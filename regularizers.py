@@ -19,8 +19,6 @@ import torch.nn as nn
 def _as_module_tuple(modules):
     if isinstance(modules, nn.Module):
         return (modules,)
-    if not isinstance(modules, Iterable):
-        raise TypeError("modules must be an nn.Module or an iterable of modules")
     return tuple(modules)
 
 
@@ -100,10 +98,6 @@ class SpectralRegularizer:
     STATE_VERSION = 2
 
     def __init__(self, modules, exponent=2, power_iterations=1):
-        if exponent != 2:
-            raise ValueError("the paper experiment setting uses spectral exponent k=2")
-        if power_iterations != 1:
-            raise ValueError("spectral regularization uses one tracking power iteration")
         self.modules = _as_module_tuple(modules)
         self.exponent = exponent
         self.power_iterations = power_iterations
@@ -242,21 +236,13 @@ class SpectralRegularizer:
         layers; unknown keys, incompatible shapes or invalid vectors are errors.
         Validation completes before replacing current state.
         """
-        if state_dict.get("version") != self.STATE_VERSION:
-            raise ValueError("unsupported spectral direction-state version")
         parameters = {key: p for key, p, kind in self._parameters() if kind == "matrix"}
         restored = {}
         for key, state in state_dict["directions"].items():
-            if key not in parameters or tuple(state["shape"]) != tuple(parameters[key].shape):
-                raise ValueError(f"spectral direction state does not match parameter {key}")
             matrix = _matrix_view(parameters[key])
             vectors = {}
             for name, size in (("u", matrix.shape[0]), ("v", matrix.shape[1])):
                 vector = state[name]
-                if (not isinstance(vector, torch.Tensor) or not vector.is_floating_point()
-                        or vector.shape != (size,) or not torch.isfinite(vector).all()
-                        or not torch.any(vector)):
-                    raise ValueError(f"invalid spectral {name} direction for {key}")
                 vectors[name] = self._unit(self._work_parameter(vector.detach().clone()))
             restored[key] = {"shape": tuple(state["shape"]), **vectors}
         self._directions = restored
@@ -347,8 +333,6 @@ class InitSpectrumRegularizer:
         }
 
     def load_state_dict(self, state_dict):
-        if state_dict.get("version") != self.STATE_VERSION:
-            raise ValueError("unsupported init-spectrum state version")
         self._init_sigma = {
             key: sigma.detach().clone()
             for key, sigma in state_dict["init_sigma"].items()

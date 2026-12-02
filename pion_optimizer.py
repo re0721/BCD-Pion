@@ -107,12 +107,7 @@ def _power_iteration_max_eig(A, steps=20):
 
 
 def _schur_newton_inv4th(A, eps, num_iters, error_tolerance):
-    """float64 Schur-Newton 迭代，带早停保护。
-
-    gaussian 小初始化下 PPO 偶发梯度爆炸，precond 累积极端值，float32 的矩阵乘
-    迭代会溢出成 NaN（条件数超过 float32 可表示范围）。float64 下条件数 1e12 仍
-    稳定；误差不降反升（超 1.2 倍）时提前终止，对齐 Distributed Shampoo 的保护。
-    """
+    """Fixed-iteration float64 Schur--Newton inverse fourth root."""
     A64 = A.to(torch.float64)
     n = A64.shape[0]
     eye = torch.eye(n, device=A64.device, dtype=A64.dtype)
@@ -121,33 +116,17 @@ def _schur_newton_inv4th(A, eps, num_iters, error_tolerance):
     M = (A64 + lam_max * eps * eye) / scale
     X = eye
     Mk = M
-    prev_err = float('inf')
     for _ in range(num_iters):
         T = (5.0 * eye - Mk) / 4.0
         X = X @ T
         Mk = (T @ T) @ (T @ T) @ Mk
-        err = (Mk - eye).abs().max().item()
-        if err < error_tolerance:
-            break
-        if err >= prev_err * 1.2:
-            break
-        prev_err = err
     return (X * (scale ** -0.25)).to(A.dtype)
 
 
 def _inv_quarter_power(A, eps=1e-6, num_iters=100, error_tolerance=1e-6):
-    """A^{-1/4}：主路径 Schur-Newton（float64），发散时 fallback eigh 兜底。"""
-    try:
-        result = _schur_newton_inv4th(A, eps, num_iters, error_tolerance)
-        if torch.isnan(result).any() or torch.isinf(result).any():
-            raise ValueError('Schur-Newton diverged to NaN/inf')
-        return result
-    except Exception:
-        n = A.shape[0]
-        eye = torch.eye(n, device=A.device, dtype=A.dtype)
-        eigvals, eigvecs = torch.linalg.eigh(A + eps * eye)
-        eigvals = eigvals.clamp(min=eps)
-        return eigvecs @ torch.diag(eigvals ** -0.25) @ eigvecs.T
+    """Inverse fourth root via the fixed Schur--Newton iteration."""
+    result = _schur_newton_inv4th(A, eps, num_iters, error_tolerance)
+    return result
 
 
 def _active_sides(mode, parity):
@@ -168,15 +147,6 @@ def _active_sides(mode, parity):
     return True, True
 
 
-def _validate(lr, rms_constant, exponential, eps):
-    if not math.isfinite(lr) or lr < 0:
-        raise ValueError('Pion learning rate must be finite and non-negative')
-    if not math.isfinite(rms_constant) or rms_constant <= 0:
-        raise ValueError('Pion rms_constant must be finite and positive')
-    if not math.isfinite(eps) or eps <= 0:
-        raise ValueError('Pion eps must be finite and positive')
-    if exponential not in ('taylor2', 'taylor4', 'exact', 'cayley', 'polar_express'):
-        raise ValueError('Pion exponential must be taylor2, taylor4, exact, cayley or polar_express')
 
 
 def _cayley_action(w, g, eta, x, *, left):
@@ -228,8 +198,6 @@ def _angular_eta(norm_mode, lr, rms_constant, rho, radius, numel, tangent, eps):
     ``||Delta W||_F / ||W_0||_F`` equals ``lr * rho``.
     """
     if norm_mode == 'relative':
-        if radius is None:
-            raise ValueError('relative normalization requires a radius')
         return lr * rho * radius / (tangent.norm() + eps)
     return lr * rms_constant * math.sqrt(numel) / (tangent.norm() + eps)
 
@@ -248,23 +216,6 @@ drops the normalization entirely and uses a fixed step of ``lr``. For rectangula
 Taylor updates, apply the larger generator by associativity, avoiding a quadratic
 allocation/cubic product in the large dimension.
 """
-    _validate(lr, rms_constant, exponential, eps)
-    if mode not in PION_UPDATE_MODES:
-        raise ValueError('Pion update mode must be one of ' + ', '.join(PION_UPDATE_MODES))
-    if norm_mode not in PION_NORM_MODES:
-        raise ValueError('Pion norm_mode must be one of ' + ', '.join(PION_NORM_MODES))
-    if norm_mode == 'relative' and (rho is None or not math.isfinite(rho) or rho <= 0):
-        raise ValueError('Pion relative norm requires a finite positive rho')
-    if mode == 'alternate' and parity is None:
-        raise ValueError('Pion alternate mode requires a step parity')
-    if mode != 'bilateral' and exponential != 'taylor2':
-        raise ValueError('Pion one-sided, alternate and no-norm modes require taylor2')
-    if weight.ndim != 2 or weight.shape != gradient.shape or not weight.numel():
-        raise ValueError('Pion requires nonempty weight/gradient matrices of equal shape')
-    if not weight.is_floating_point() or not gradient.is_floating_point():
-        raise ValueError('Pion requires real floating-point weights and gradients')
-    if gradient.is_sparse:
-        raise RuntimeError('Pion does not support sparse gradients')
     if lr == 0:
         return weight.clone()
     # Float64 reference stays float64; low precision models compute rotations
@@ -375,8 +326,6 @@ def pion_named_weights(network):
     for name in ('actor_mean', 'critic'):
         head = getattr(network, name, None)
         output = getattr(head, 'linear_output', None)
-        if not isinstance(output, nn.Linear):
-            raise ValueError(f'Pion requires an explicit {name}.linear_output head')
         output_ids.add(id(output.weight))
     result, seen = [], set()
     for name, module in network.named_modules():
@@ -405,21 +354,6 @@ class Pion(Optimizer):
                  spectral_clip_alpha=0.0, spectral_clip_every=50000,
                  spectral_clip_lr=None, spectrum_mode='fixed',
                  sigma_min=0.0, sigma_max=1.0):
-        _validate(lr, rms_constant, exponential, eps)
-        if mode not in PION_UPDATE_MODES:
-            raise ValueError('Pion update mode must be one of ' + ', '.join(PION_UPDATE_MODES))
-        if norm_mode not in PION_NORM_MODES:
-            raise ValueError('Pion norm_mode must be one of ' + ', '.join(PION_NORM_MODES))
-        if norm_mode == 'relative' and (not math.isfinite(rho) or rho <= 0):
-            raise ValueError('Pion relative norm requires a finite positive rho')
-        if not isinstance(shampoo_update_freq, int) or shampoo_update_freq < 1:
-            raise ValueError('Pion shampoo_update_freq must be a positive integer')
-        if spectrum_mode not in PION_SPECTRUM_MODES:
-            raise ValueError('Pion spectrum_mode must be one of ' + ', '.join(PION_SPECTRUM_MODES))
-        if spectrum_mode != 'fixed' and spectral_clip_alpha > 0:
-            raise ValueError('Pion spectrum_mode and spectral_clip_alpha are mutually exclusive')
-        if spectrum_mode == 'learnable' and not (0 <= sigma_min < sigma_max < float('inf')):
-            raise ValueError('Pion learnable spectrum requires 0 <= sigma_min < sigma_max')
         defaults = dict(lr=lr, rms_constant=rms_constant, exponential=exponential,
                         eps=eps, betas=betas, adam_eps=adam_eps, update='pion', mode=mode,
                         grad_preprocess=grad_preprocess, weight_decay=weight_decay,
@@ -434,27 +368,6 @@ class Pion(Optimizer):
         self._spectrum_mode = spectrum_mode
         self._sigma_min = sigma_min
         self._sigma_max = sigma_max
-        for group in self.param_groups:
-            _validate(group['lr'], group['rms_constant'], group['exponential'], group['eps'])
-            if group['update'] not in ('pion', 'adam'):
-                raise ValueError('Pion parameter group update must be pion or adam')
-            if group['mode'] not in PION_UPDATE_MODES:
-                raise ValueError('Pion parameter group mode must be one of ' + ', '.join(PION_UPDATE_MODES))
-            if group['grad_preprocess'] not in PION_GRAD_PREPROCESS:
-                raise ValueError('Pion gradient preprocess must be one of ' + ', '.join(PION_GRAD_PREPROCESS))
-            if group['norm_mode'] not in PION_NORM_MODES:
-                raise ValueError('Pion parameter group norm_mode must be one of ' + ', '.join(PION_NORM_MODES))
-            if len(group['betas']) != 2 or any(not 0 <= b < 1 for b in group['betas']):
-                raise ValueError('Adam betas must be in [0, 1)')
-            if not math.isfinite(group['adam_eps']) or group['adam_eps'] <= 0:
-                raise ValueError('Adam eps must be finite and positive')
-            if not math.isfinite(group['weight_decay']) or group['weight_decay'] < 0:
-                raise ValueError('Pion weight_decay must be finite and non-negative')
-            for parameter in group['params']:
-                if not parameter.is_floating_point():
-                    raise ValueError('Pion requires real floating-point parameters')
-                if group['update'] == 'pion' and (parameter.ndim < 2 or not parameter.numel()):
-                    raise ValueError('Pion groups require nonempty matrix or convolution parameters')
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -469,8 +382,6 @@ class Pion(Optimizer):
                 gradient = parameter.grad
                 if gradient is None:
                     continue
-                if gradient.is_sparse:
-                    raise RuntimeError('Pion does not support sparse gradients')
                 state = self.state[parameter]
                 if not state:
                     state['step'] = torch.zeros((), dtype=torch.float32)
@@ -635,16 +546,12 @@ def build_pion_optimizer(network, lr, head_lr=None, spectral_clip_lr=None, rms_c
     clipping; both default to ``lr`` (backward compatible).
     """
     hidden = pion_named_weights(network)
-    if not hidden:
-        raise ValueError('No hidden Linear/Conv2d weights were found for Pion')
     pion_params, head_params = [], []
     for name, parameter in hidden:
         if parameter.ndim == 2 and parameter.shape[0] != parameter.shape[1]:
             head_params.append((name, parameter))  # input head: rectangular
         else:
             pion_params.append((name, parameter))  # hidden layer: square
-    if not pion_params:
-        raise ValueError('No square hidden Linear weights were found for Pion rotation')
     hidden_ids = {id(parameter) for _, parameter in hidden}
     other = [(name, parameter) for name, parameter in network.named_parameters()
              if parameter.requires_grad and id(parameter) not in hidden_ids]

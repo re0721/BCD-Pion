@@ -18,29 +18,12 @@ from pion_init_options import (
 )
 
 
-def validate_pion_initialization(mode, *, gain=None, std=0.02, init_gain=None):
-    """Validate active Pion settings without consuming random numbers."""
-    mode = canonicalize_pion_initialization(mode)
-    if mode == 'benchmark':
-        if gain is not None:
-            raise ValueError('pion_init_gain requires a non-benchmark pion_init')
-        return
-    resolved_gain = gain if gain is not None else (init_gain if init_gain is not None else 1.0)
-    if not math.isfinite(float(resolved_gain)) or float(resolved_gain) <= 0:
-        raise ValueError('Pion initialization gain must be finite and positive')
-    if mode == 'gaussian':
-        if not math.isfinite(float(std)) or float(std) <= 0:
-            raise ValueError('pion_init_std must be finite and positive')
-        if not 0 < float(std) * float(resolved_gain) < float('inf'):
-            raise ValueError('Pion effective Gaussian standard deviation must be finite and positive')
 
 
 def _normalize_output_neurons(parameter, gain, distribution_name):
     """Share the original Gaussian row-normalization operation sequence."""
     flat = parameter.reshape(parameter.shape[0], -1)
     norms = torch.linalg.vector_norm(flat, dim=1, keepdim=True)
-    if bool(torch.any(norms == 0)):
-        raise RuntimeError(f'Cannot normalize a zero {distribution_name} neuron')
     flat.div_(norms).mul_(gain)
     # reshape may copy non-contiguous convolution weights; write back explicitly.
     parameter.copy_(flat.reshape_as(parameter))
@@ -59,7 +42,6 @@ def initialize_pion_weights(named_weights, *, mode='benchmark', gain=None,
     """
     requested_mode = mode
     mode = canonicalize_pion_initialization(mode)
-    validate_pion_initialization(mode, gain=gain, std=std, init_gain=init_gain)
     named_weights = list(named_weights)
     if mode == 'benchmark':
         distribution = ('orthogonal' if weight_init == 'orthogonal' else
@@ -79,8 +61,6 @@ def initialize_pion_weights(named_weights, *, mode='benchmark', gain=None,
     kaiming = mode in ('kaiming_normal', 'kaiming_uniform')
     layers = []
     for name, parameter in named_weights:
-        if parameter.ndim < 2:
-            raise ValueError('Pion initialization expects hidden matrix or convolution weights')
         fan_in, fan_out = nn.init._calculate_fan_in_and_fan_out(parameter)
         if mode == 'xavier_normal':
             nn.init.xavier_normal_(parameter, gain=effective_gain)

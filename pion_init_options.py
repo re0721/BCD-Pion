@@ -10,8 +10,4 @@ PION_INITIALIZATION_ALIASES = {'uniform_spectrum': 'orthogonal'}
 
 def canonicalize_pion_initialization(mode):
     """Resolve compatibility names without duplicating experiment candidates."""
-    if isinstance(mode, str):
-        canonical = PION_INITIALIZATION_ALIASES.get(mode, mode)
-        if canonical in PION_INITIALIZATIONS:
-            return canonical
-    raise ValueError('pion_init must be one of ' + ', '.join(PION_INITIALIZATIONS))
+    return PION_INITIALIZATION_ALIASES.get(mode, mode)

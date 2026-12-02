@@ -3,7 +3,6 @@
 
 CBP_PROTOCOL = {
     'cbp_implementation': 'author_rl_gnt_contribution_v1',
-    'cbp_source_commit': 'a6b79580d85f3025bdb601566d3627c5f489f13b',
     'cbp_source_path': 'lop/algos/gnt.py',
     'cbp_utility': 'ema_contribution_age_bias_corrected',
     'cbp_activation_batch': 'current_optimizer_minibatch',
@@ -37,7 +36,6 @@ ATARI_SNP_PROTOCOL = {
 
 
 PION_PROTOCOL = {
-    'pion_source_commit': '794e860ef8e44625a41bbc7fc62c68a24ab37d6b',
     'pion_reference': 'paper_bilateral_no_momentum_ablation',
     'pion_consistent_eps': 1e-12,
     'pion_implementation': 'orthogonal_consistent_no_momentum_v1',
@@ -83,6 +81,16 @@ PION_MODE_PROTOCOL = {
 }
 
 
+BCD_PROTOCOL = {
+    'bcd_implementation': 'factorized_sequential_taylor2_v3',
+    'bcd_direction_map': 'taylor2_identity_plus_scaled_skew_plus_half_square',
+    'bcd_gradient_source': 'trainable_factor_gradients',
+    'bcd_minibatch_refresh': 'after_rotation_and_after_coupling_when_scheduled',
+    'bcd_parameter_coverage': 'hidden_linear_excluding_explicit_linear_output',
+    'bcd_spectrum_meaning': 'singular_values_if_uncoupled_amplitudes_if_coupled',
+}
+
+
 CAYLEY_PROTOCOL = {
     'cayley_implementation': 'full_bilateral_persistent_reparameterization_v1',
     'cayley_map': 'solve_identity_minus_half_skew_identity_plus_half_skew',
@@ -124,6 +132,8 @@ def alignment_protocol(benchmark, algorithm='', norm_adv=True, *, pion_exponenti
         result.update(ATARI_SNP_PROTOCOL)
     if algorithm == 'cayley':
         result.update(CAYLEY_PROTOCOL)
+    if algorithm == 'bcdpion':
+        result.update(BCD_PROTOCOL)
     if algorithm == 'pion':
         result.update(PION_PROTOCOL)
         result.update(PION_MODE_PROTOCOL[pion_mode])

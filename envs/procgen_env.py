@@ -32,13 +32,7 @@ PROCGEN_ENV_NAMES = {
 
 
 def _load_procgen_env_class():
-    try:
-        from procgen import ProcgenEnv
-    except ImportError as exc:
-        raise ImportError(
-            "The Procgen benchmark requires procgen 0.10.7. See the Procgen "
-            "installation section in README.md."
-        ) from exc
+    from procgen import ProcgenEnv
     return ProcgenEnv
 
 
@@ -118,15 +112,9 @@ class _ProcgenLevelEnv:
             observation = observation["rgb"]
         observation = np.asarray(observation)
         if observation.ndim == 4:
-            if observation.shape[0] != 1:
-                raise ValueError("The adapter expects exactly one Procgen environment")
             observation = observation[0]
         if observation.shape == (64, 64, 3):
             observation = observation.transpose(2, 0, 1)
-        if observation.shape != (3, 64, 64):
-            raise ValueError(
-                f"Expected a 64x64 RGB Procgen observation, got {observation.shape}"
-            )
         return np.ascontiguousarray(observation, dtype=np.float32) / 255.0
 
     def reset(self, *, seed=None, options=None):
@@ -163,8 +151,6 @@ class _ProcgenLevelEnv:
 
     def step(self, action):
         action_array = np.asarray(action)
-        if action_array.size != 1:
-            raise ValueError(f"Expected one discrete action, got shape {action_array.shape}")
         vector_action = np.asarray([int(action_array.reshape(-1)[0])], dtype=np.int32)
         observation, rewards, dones, infos = self.raw_env.step(vector_action)
 
@@ -216,19 +202,6 @@ class ProcgenSequenceEnv:
         **kwargs,
     ):
         del args, kwargs
-        if procgen_env_name not in PROCGEN_ENV_NAMES:
-            raise ValueError(
-                f"Unknown Procgen game '{procgen_env_name}'. "
-                f"Choose one of {sorted(PROCGEN_ENV_NAMES)}"
-            )
-        if int(change_freq) <= 0:
-            raise ValueError("change_freq must be positive")
-        if int(procgen_num_levels) <= 0:
-            raise ValueError("procgen_num_levels must be positive")
-        if int(procgen_start_level) < 0:
-            raise ValueError("procgen_start_level must be non-negative")
-        if int(procgen_reward_norm_reset_period) < 0:
-            raise ValueError("procgen_reward_norm_reset_period must be non-negative")
 
         self.env_name = procgen_env_name
         self.start_level = int(procgen_start_level)
@@ -327,8 +300,6 @@ class ProcgenSequenceEnv:
 
     def evaluate_agent(self, agent, num_eval_episodes: int = 10):
         """Evaluate raw episodic return on the current fixed level."""
-        if num_eval_episodes <= 0:
-            raise ValueError("num_eval_episodes must be positive")
 
         test_env = self._make_level_env(
             self.current_level_seed, normalize_rewards=False
@@ -349,10 +320,6 @@ class ProcgenSequenceEnv:
                     episode_steps.append(int(info["episode"]["l"]))
                 if terminated or truncated:
                     observation, _ = test_env.reset()
-                if total_eval_steps >= max_eval_steps:
-                    raise RuntimeError(
-                        "Procgen evaluation did not finish the requested episodes"
-                    )
         finally:
             agent.train()
             test_env.close()

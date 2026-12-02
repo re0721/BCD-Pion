@@ -3,11 +3,10 @@
 # 扫 rho_max × couple_every(K_R) × couple_lr(η_R) = 3×2×2 = 12 config + R=0 对照 1 = 13 config
 # × 3 seed = 39 run。
 # Block 3 谱参数固定论文默认：sigma_min=0.2, sigma_max=2.5, K_s=5, η_s=0.1η。
-# 固定：η=0.002、c=0.2、alternate 模式、orthogonal 隐藏层（BCDLinear 默认 σ_init=1）。
-# 长序列 metaworld_sequence_set1（10 任务）× seed1/2/3。16 并行 × 2 线程，断点续跑（pkl 存在跳过）。
+# 固定：η=0.002、c=0.2、alternate 模式；沿用原始 BCD 初始化 U/V 正交、s=1、R=0。
+# 长序列 metaworld_sequence_set1（10 任务）× seed1/2/3。16 并行 × 2 线程，每次执行完整运行列表。
 # 无 wandb（CSV 已全局关闭）。停止：先 kill 本脚本 bash，再 kill python。
-set -u
-PY="D:/anaconda/envs/parseval/python.exe"
+PY="${PYTHON:-python3}"
 PARALLEL=16
 export OMP_NUM_THREADS=2
 export MKL_NUM_THREADS=2
@@ -48,8 +47,6 @@ for rho in "${RHOS[@]}"; do
       eta_r=$(awk -v a="$LR" -v b="$ratio" 'BEGIN{printf "%.6f", a*b}')
       for seed in "${SEEDS[@]}"; do
         tag="bcdpion_rho${rho}_Kr${kr}_etaR${ratio}_seed${seed}"
-        pkl="$SAVE/data_metaworld_sequence_set1_${tag}_0.pkl"
-        [ -f "$pkl" ] && continue
         total=$((total+1))
         "$PY" main.py "${COMMON[@]}" \
               --bcd_couple True --bcd_rho_max "$rho" \
@@ -68,8 +65,6 @@ done
 # R=0 对照：严格分块正交（无耦合），即 Block 4 关闭。
 for seed in "${SEEDS[@]}"; do
   tag="bcdpion_nocouple_seed${seed}"
-  pkl="$SAVE/data_metaworld_sequence_set1_${tag}_0.pkl"
-  [ -f "$pkl" ] && continue
   total=$((total+1))
   "$PY" main.py "${COMMON[@]}" \
         --bcd_couple False \

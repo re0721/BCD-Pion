@@ -9,7 +9,6 @@ singular-value mass and energy respectively. These functions never mutate input.
 from __future__ import annotations
 
 import math
-from numbers import Integral
 
 import numpy as np
 
@@ -17,52 +16,6 @@ import numpy as np
 DEFAULT_RANK_RTOL = 1e-6
 DEFAULT_RANK_ATOL = 0.0
 DEFAULT_MASS_THRESHOLD = 0.99
-
-
-def _finite_float(value, name, *, lower=0.0, upper=None, lower_inclusive=True):
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"{name} must be a finite real number")
-    try:
-        result = float(value)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise ValueError(f"{name} must be a finite real number") from error
-    valid_lower = result >= lower if lower_inclusive else result > lower
-    if not math.isfinite(result) or not valid_lower or (
-        upper is not None and result > upper
-    ):
-        interval = f"{'[' if lower_inclusive else '('}{lower}, {upper if upper is not None else 'inf'})"
-        raise ValueError(f"{name} must be finite and in {interval}")
-    return result
-
-
-def _matrix_values(matrix, name):
-    raw = np.asarray(matrix)
-    if np.iscomplexobj(raw):
-        raise ValueError(f"{name} must contain real values")
-    try:
-        values = np.array(raw, dtype=np.float64, copy=True)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise ValueError(f"{name} must be a two-dimensional real matrix") from error
-    if values.ndim != 2:
-        raise ValueError(f"{name} must be a two-dimensional real matrix")
-    if not np.isfinite(values).all():
-        raise ValueError(f"{name} must contain only finite values")
-    return values
-
-
-def _validated_shape(shape):
-    try:
-        dimensions = tuple(shape)
-    except TypeError as error:
-        raise ValueError("shape must contain two nonnegative integer dimensions") from error
-    if len(dimensions) != 2 or any(
-        isinstance(dimension, (bool, np.bool_))
-        or not isinstance(dimension, Integral)
-        or dimension < 0
-        for dimension in dimensions
-    ):
-        raise ValueError("shape must contain two nonnegative integer dimensions")
-    return tuple(int(dimension) for dimension in dimensions)
 
 
 def _cumulative_rank(probabilities, threshold):
@@ -96,23 +49,12 @@ def spectrum_diagnostics(
     changes. Entropy/stable/cumulative ranks use the full unthresholded spectrum.
     Empty and all-zero spectra have all five kinds of rank equal to zero.
     """
-    dimensions = _validated_shape(shape)
-    rtol = _finite_float(rank_rtol, "rank_rtol")
-    atol = _finite_float(rank_atol, "rank_atol")
-    threshold = _finite_float(
-        mass_threshold, "mass_threshold", upper=1.0, lower_inclusive=False
-    )
+    dimensions = tuple(int(dimension) for dimension in shape)
+    rtol = float(rank_rtol)
+    atol = float(rank_atol)
+    threshold = float(mass_threshold)
     raw = np.asarray(singular_values)
-    if np.iscomplexobj(raw):
-        raise ValueError("singular_values must be real and nonnegative")
-    try:
-        spectrum = np.array(raw, dtype=np.float64, copy=True)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise ValueError("singular_values must be a finite nonnegative vector") from error
-    if spectrum.ndim != 1 or spectrum.size != min(dimensions):
-        raise ValueError("singular_values must contain the complete thin spectrum of shape")
-    if not np.isfinite(spectrum).all() or np.any(spectrum < 0):
-        raise ValueError("singular_values must be finite and nonnegative")
+    spectrum = np.array(raw, dtype=np.float64, copy=True)
     spectrum = np.sort(spectrum)[::-1].copy()
     upper_bound = min(dimensions)
     maximum = float(spectrum[0]) if spectrum.size else 0.0
@@ -183,7 +125,7 @@ def matrix_diagnostics(
     mass_threshold=DEFAULT_MASS_THRESHOLD,
 ):
     """Compute float64 SVD diagnostics for a two-dimensional real matrix."""
-    values = _matrix_values(matrix, "matrix")
+    values = np.array(matrix, dtype=np.float64, copy=True)
     spectrum = np.linalg.svd(values, full_matrices=False, compute_uv=False)
     return spectrum_diagnostics(
         spectrum, values.shape, rank_rtol, rank_atol, mass_threshold
@@ -211,16 +153,9 @@ def feature_diagnostics(
     derivative estimate here; large ReLU outputs are not saturation evidence.
     The caller supplies post-activation values and their correct activation.
     """
-    values = _matrix_values(features, "features")
-    if min(values.shape) == 0:
-        raise ValueError("features must contain at least one sample and one neuron")
-    dormant_cutoff = _finite_float(dormant_threshold, "dormant_threshold")
-    saturation_cutoff = _finite_float(
-        saturation_threshold, "saturation_threshold", upper=1.0,
-        lower_inclusive=False,
-    )
-    if not isinstance(activation, str) or not activation.strip():
-        raise ValueError("activation must be a nonempty name")
+    values = np.array(features, dtype=np.float64, copy=True)
+    dormant_cutoff = float(dormant_threshold)
+    saturation_cutoff = float(saturation_threshold)
     activation_name = activation.strip().lower()
 
     # Subtract a reference row before the mean. This is algebraically F-Fmean,
@@ -254,8 +189,6 @@ def feature_diagnostics(
         "saturation_fraction": None,
     }
     if activation_name == "tanh":
-        if np.any(np.abs(values) > 1.0):
-            raise ValueError("tanh features must be post-activation values in [-1, 1]")
         saturated = np.abs(values) >= saturation_cutoff
         activation_metrics.update({
             "saturation_fraction_per_neuron": saturated.mean(axis=0),

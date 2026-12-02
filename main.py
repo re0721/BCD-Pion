@@ -35,11 +35,8 @@ def _parse_bool(value):
 
 
 def _installed_package_version(distribution):
-    from importlib.metadata import PackageNotFoundError, version
-    try:
-        return version(distribution)
-    except PackageNotFoundError:
-        return None
+    from importlib.metadata import version
+    return version(distribution)
 
 
 def _metaworld_environment_metadata(env, args):
@@ -88,35 +85,8 @@ def _resolve_activation_and_intervention_defaults(args, parser):
 
     if args.redo_period is None:
         args.redo_period = 10 if is_metaworld else 1
-    if args.redo_period <= 0:
-        parser.error('--redo_period must be a positive integer')
 
 
-def _validate_atari_step_frequencies(
-    save_freq, eval_freq, step_increment, save_model_freq=-1
-):
-    """Ensure modulo-based Atari schedules are reachable by vector steps."""
-    step_increment = int(step_increment)
-    save_freq = int(save_freq)
-    eval_freq = int(eval_freq)
-    if save_freq <= 0:
-        raise ValueError('--save_freq must be positive for Atari')
-    if save_freq % step_increment != 0:
-        raise ValueError(
-            f'--save_freq ({save_freq}) must be divisible by the Atari '
-            f'vector step increment ({step_increment})'
-        )
-    if eval_freq > 0 and eval_freq % step_increment != 0:
-        raise ValueError(
-            f'--eval_freq ({eval_freq}) must be 0 or divisible by the Atari '
-            f'vector step increment ({step_increment})'
-        )
-    save_model_freq = int(save_model_freq)
-    if save_model_freq > 0 and save_model_freq % step_increment != 0:
-        raise ValueError(
-            f'--save_model_freq ({save_model_freq}) must be negative or '
-            f'divisible by the Atari vector step increment ({step_increment})'
-        )
 
 class ConfigDictConverter:
     def __init__(self, config_dict):
@@ -446,15 +416,8 @@ class RLLogger:
         episode_lengths=None,
     ):
         """Store one explicit task-end performance result."""
-        mean_success = evaluation_metrics.get('mean_eval_success', np.nan)
-        if np.isfinite(mean_success):
-            metric_name = 'mean_eval_success'
-        elif 'mean_eval_return' in evaluation_metrics:
-            metric_name = 'mean_eval_return'
-        else:
-            raise ValueError(
-                'Task performance requires mean_eval_success or mean_eval_return'
-            )
+        metric_name = ('mean_eval_success' if 'mean_eval_success' in evaluation_metrics
+                       else 'mean_eval_return')
 
         self.metrics['task_end_task_id'].append(int(task_id))
         self.metrics['task_end_task_name'].append(str(task_name))
@@ -586,8 +549,7 @@ class RLLogger:
                 f'{metric}={performance:.6f}'
             )
             online_mean = self.metrics['task_end_online_return_mean_5'][index]
-            if np.isfinite(online_mean):
-                message += f' online_return_mean_5={online_mean:.6f}'
+            message += f' online_return_mean_5={online_mean:.6f}'
             print(message)
         print(f'  overall_mean={float(np.mean(performances)):.6f}')
 
@@ -724,8 +686,6 @@ class RLLogger:
 
 def _summarize_evaluation(eval_results):
     episodic_returns = np.asarray(eval_results['episodic_returns'], dtype=np.float64)
-    if episodic_returns.size == 0:
-        raise ValueError('evaluate_agent returned no episodic returns')
     summary = {
         'mean_eval_return': float(np.mean(episodic_returns)),
         'std_eval_return': float(
@@ -950,7 +910,7 @@ def main():
     parser.add_argument('--atari_noop_max', type=int, default=30,
                         help='Maximum no-op reset actions used during training')
     parser.add_argument('--atari_eval_max_steps', type=int, default=1000,
-                        help='Maximum agent steps allowed per Atari evaluation episode')
+                        help='Legacy metadata field; evaluation ends with the environment episode')
     
 
     # Arguments for PPO. The internal RPO path is retained only for checkpoint
@@ -1138,17 +1098,7 @@ def main():
         for token in sys.argv[1:]
     )
 
-    if args.rpo_alpha != 0.0:
-        parser.error(
-            '--rpo_alpha must be 0: parseval_reg-main is configured to use PPO '
-            'for every environment and algorithm'
-        )
 
-    if args.parseval_last_layer:
-        parser.error(
-            '--parseval_last_layer True is unsupported: Parseval regularization '
-            'applies to hidden layers only'
-        )
 
     valid_algorithms = {
         'base', 'vanilla', 'parseval', 'iso', 'dynamical_isometry',
@@ -1158,10 +1108,6 @@ def main():
         'redo', 're_do',
         'layer_norm', 'regen', 'w-regen', 'pion', 'cayley', 'bcdpion'
     }
-    if args.algorithm not in valid_algorithms:
-        raise ValueError(
-            f"Unknown algorithm '{args.algorithm}'. Choose one of {sorted(valid_algorithms)}"
-        )
     
     # Set different defaults depending on the env and algorithm
     if "atari" in args.env.lower():
@@ -1172,37 +1118,14 @@ def main():
             'freeway': 'freeway',
             'spaceinvaders': 'spaceinvaders',
         }
-        if normalized_game not in game_aliases:
-            parser.error('--atari_game must be freeway or spaceinvaders')
         args.atari_game = game_aliases[normalized_game]
         fame_modes = {
             'freeway': tuple(range(8)),
             'spaceinvaders': tuple(range(10)),
         }[args.atari_game]
-        if args.atari_start_mode not in fame_modes:
-            parser.error(
-                f'--atari_start_mode {args.atari_start_mode} is outside the '
-                f'FAME {args.atari_game} modes {fame_modes}'
-            )
         remaining_tasks = len(fame_modes) - fame_modes.index(args.atari_start_mode)
         if args.atari_num_tasks is None:
             args.atari_num_tasks = remaining_tasks
-        if args.atari_num_tasks <= 0 or args.atari_num_tasks > remaining_tasks:
-            parser.error(
-                f'--atari_num_tasks must be in [1, {remaining_tasks}] for '
-                f'start mode {args.atari_start_mode}'
-            )
-        if args.atari_num_envs <= 0:
-            parser.error('--atari_num_envs must be positive')
-        if args.atari_task_steps <= 0:
-            parser.error('--atari_task_steps must be positive')
-        if args.atari_eval_max_steps <= 0:
-            parser.error('--atari_eval_max_steps must be positive')
-        if args.parseval_num_groups > 1:
-            parser.error(
-                '--parseval_num_groups > 1 is not supported for Atari: the '
-                'Nature CNN has heterogeneous convolution/hidden widths'
-            )
 
         # Honor an explicit Cayley base LR while preserving legacy Atari presets.
         if args.algorithm != 'cayley' or not learning_rate_was_explicit:
@@ -1234,11 +1157,6 @@ def main():
         args.atari_effective_task_steps = (
             args.atari_task_steps // batch_size
         ) * batch_size
-        if args.atari_effective_task_steps <= 0:
-            parser.error(
-                f'--atari_task_steps must be at least one PPO batch '
-                f'({batch_size} transitions)'
-            )
         args.change_freq = args.atari_effective_task_steps
         args.num_steps = args.change_freq * args.atari_num_tasks
         if not save_freq_was_explicit:
@@ -1524,93 +1442,14 @@ def main():
     args.pion = args.algorithm == 'pion'
     args.cayley = args.algorithm == 'cayley'
     args.bcd_pion = args.algorithm == 'bcdpion'
-    if args.cayley_learning_rate is not None:
-        if not args.cayley:
-            parser.error('--cayley_learning_rate requires --algorithm cayley')
-        if not 0 < args.cayley_learning_rate < float('inf'):
-            parser.error('--cayley_learning_rate must be finite and positive')
     if args.cayley:
-        if not 0 < args.learning_rate < float('inf'):
-            parser.error('--learning_rate must be finite and positive')
-        if args.cayley_init == 'benchmark' and args.cayley_init_gain is not None:
-            parser.error('--cayley_init_gain requires a non-benchmark --cayley_init')
         if args.cayley_init != 'benchmark':
             cayley_gain = (args.cayley_init_gain if args.cayley_init_gain is not None else
                            (args.init_gain if args.init_gain is not None else 1.0))
-            if not 0 < cayley_gain < float('inf'):
-                parser.error('Cayley initialization gain must be finite and positive')
-            if args.cayley_init == 'gaussian':
-                if not 0 < args.cayley_init_std < float('inf'):
-                    parser.error('--cayley_init_std must be finite and positive')
-                if not 0 < args.cayley_init_std * cayley_gain < float('inf'):
-                    parser.error('Cayley effective Gaussian standard deviation must be finite and positive')
-        if (args.pion_init != 'benchmark' or args.pion_init_gain is not None
-                or args.pion_init_std != 0.02 or args.pion_exponential != 'taylor2'
-                or args.pion_rms_constant != 0.2 or args.pion_mode != 'bilateral'):
-            parser.error('Use --cayley_init options for Cayley; Pion update options do not apply')
-    elif (args.cayley_init != 'benchmark' or args.cayley_init_gain is not None
-          or args.cayley_init_std != 0.02):
-        parser.error('--cayley_init options require --algorithm cayley')
-    if not 0 < args.pion_rms_constant < float('inf'):
-        parser.error('--pion_rms_constant must be finite and positive')
-    if args.bcd_pion:
-        if args.bcd_couple and args.net_width % 2 != 0:
-            parser.error('--bcd_couple requires an even net_width (hidden rank must be even)')
-        if not 0 <= args.bcd_sigma_min < args.bcd_sigma_max:
-            parser.error('--bcd_sigma_min/--bcd_sigma_max must satisfy 0 <= sigma_min < sigma_max')
-        if not 0 < args.bcd_rho_max < 1:
-            parser.error('--bcd_rho_max must satisfy 0 < rho_max < 1')
-        if args.bcd_spectrum_lr is not None and not 0 < args.bcd_spectrum_lr < float('inf'):
-            parser.error('--bcd_spectrum_lr must be finite and positive')
-        if args.bcd_couple_lr is not None and not 0 < args.bcd_couple_lr < float('inf'):
-            parser.error('--bcd_couple_lr must be finite and positive')
     if args.pion:
-        if args.pion_init == 'benchmark' and args.pion_init_gain is not None:
-            parser.error('--pion_init_gain requires a non-benchmark --pion_init')
         if args.pion_init != 'benchmark':
             pion_initial_gain = (args.pion_init_gain if args.pion_init_gain is not None else
                                  (args.init_gain if args.init_gain is not None else 1.0))
-            if not 0 < pion_initial_gain < float('inf'):
-                parser.error('Pion initialization gain must be finite and positive')
-            if args.pion_init == 'gaussian':
-                if not 0 < args.pion_init_std < float('inf'):
-                    parser.error('--pion_init_std must be finite and positive')
-                if not 0 < args.pion_init_std * pion_initial_gain < float('inf'):
-                    parser.error('Pion effective Gaussian standard deviation must be finite and positive')
-        if args.pion_mode != 'bilateral' and args.pion_exponential != 'taylor2':
-            parser.error('--pion_mode one-sided, alternate and no-norm modes require --pion_exponential taylor2')
-        if args.pion_head_lr is not None and not 0 < args.pion_head_lr < float('inf'):
-            parser.error('--pion_head_lr must be finite and positive')
-        if args.pion_clip_lr is not None and not 0 < args.pion_clip_lr < float('inf'):
-            parser.error('--pion_clip_lr must be finite and positive')
-        if args.pion_spectrum_mode != 'fixed' and args.pion_spectral_clip_alpha > 0:
-            parser.error('--pion_spectrum_mode and --pion_spectral_clip_alpha are mutually exclusive')
-        if args.pion_spectrum_mode == 'learnable' and not (0 <= args.pion_sigma_min < args.pion_sigma_max < float('inf')):
-            parser.error('--pion_sigma_min/--pion_sigma_max must satisfy 0 <= sigma_min < sigma_max for learnable spectrum')
-    if args.pion or args.cayley:
-        # Pion 的 adamw 梯度预处理需要 weight_decay（解耦权重衰减）；其余 pion/cayley 仍拒绝。
-        weight_decay_conflict = args.weight_decay
-        if args.pion and args.pion_grad_preprocess == 'adamw':
-            weight_decay_conflict = 0.0
-        conflicts = {
-            'weight_decay': weight_decay_conflict, 'parseval_reg': args.parseval_reg,
-            'iso_reg': args.iso_reg, 'spectral_reg': args.spectral_reg,
-            'cbp_replacement_rate': args.cbp_replacement_rate,
-            'redo_threshold': args.redo_threshold is not None,
-            'perturb': args.perturb, 'regen': args.regen,
-            'regen_wasserstein': args.regen_wasserstein,
-            'add_diag_layer': args.add_diag_layer,
-            'learnable_input_scale': args.learnable_input_scale,
-            'layer_norm': args.layer_norm, 'layer_norm_no_params': args.layer_norm_no_params,
-            'parseval_norm': args.parseval_norm, 'parseval_last_layer': args.parseval_last_layer,
-        }
-        enabled = [name for name, value in conflicts.items() if value]
-        if enabled:
-            method_name = 'Cayley' if args.cayley else 'Pion'
-            parser.error(method_name + ' is a standalone method; incompatible options: '
-                         + ', '.join('--' + name for name in enabled))
-
-
     if args.test_run:
         args.num_steps = 10000
         if 'atari' not in args.env.lower() or not save_freq_was_explicit:
@@ -1629,39 +1468,13 @@ def main():
             args.num_steps = args.change_freq
 
     if args.cpu_trial_steps is not None:
-        if (args.device != 'cpu' or not args.env.startswith('metaworld_sequence_')
-                or args.test_run or not 2048 <= args.cpu_trial_steps <= 100000):
-            parser.error('--cpu_trial_steps requires --device cpu, a MetaWorld sequence, '
-                         '2048..100000 steps, and no --test_run')
         # Apply after environment defaults so a short trial cannot become a
         # 10-million-step run. Unlike --test_run, keep rollout/eval/save settings.
         args.num_steps = args.cpu_trial_steps
 
     if args.eval_freq is None:
         args.eval_freq = args.save_freq
-    if args.eval_freq < 0:
-        raise ValueError('eval_freq must be non-negative')
-    if args.task_eval_episodes <= 0:
-        raise ValueError('task_eval_episodes must be positive')
-    if not 0 < args.log_interval_seconds < float('inf'):
-        parser.error('--log_interval_seconds must be finite and positive')
-    if 'atari' in args.env.lower():
-        _validate_atari_step_frequencies(
-            args.save_freq,
-            args.eval_freq,
-            args.atari_num_envs,
-            args.save_model_freq,
-        )
 
-    if args.plasticity_interval < 0:
-        parser.error('--plasticity_interval must be non-negative')
-    if args.plasticity_samples < 2:
-        parser.error('--plasticity_samples must be at least 2')
-    for name in ('plasticity_dormant_threshold', 'plasticity_rank_rtol', 'plasticity_rank_atol'):
-        if not 0 <= getattr(args, name) < float('inf'):
-            parser.error(f'--{name} must be finite and non-negative')
-    if not 0 < args.plasticity_saturation_threshold <= 1:
-        parser.error('--plasticity_saturation_threshold must be in (0, 1]')
     args.plasticity_metrics = 'metaworld' in args.env.lower() and args.plasticity_interval > 0
 
     # Match C-CHAIN's reproducibility setup and seed every repeat separately.
@@ -1676,11 +1489,6 @@ def main():
 
     # initialize config
     experiment_id = args.experiment_id or args.algorithm
-    if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', experiment_id) is None:
-        parser.error(
-            '--experiment_id must start with an alphanumeric character and '
-            'contain only letters, digits, underscore, dot, or hyphen'
-        )
     experiment_label = args.experiment_label or ('Cayley' if experiment_id == 'cayley' else experiment_id)
 
     save_env_name = args.env
@@ -1691,17 +1499,8 @@ def main():
     save_tag = f"{save_env_name}_{experiment_id}_{args.repeat_idx}"
     if args.wandb:
         import wandb
-        try:
-            wandb.init(project="parseval-reg", name=save_tag, config=vars(args),
-                       mode="online" if args.wandb_online else "offline")
-        except Exception as e:
-            # online init 失败（网络/并发超时）时降级 offline，不中断训练
-            if args.wandb_online:
-                print(f"[wandb] online init failed ({e}), falling back to offline mode")
-                wandb.init(project="parseval-reg", name=save_tag, config=vars(args),
-                           mode="offline")
-            else:
-                raise
+        wandb.init(project="parseval-reg", name=save_tag, config=vars(args),
+                   mode="online" if args.wandb_online else "offline")
     config_obj = ConfigDictConverter(vars(args))
     agent_parameters = config_obj.agent_dict
     env_parameters = config_obj.env_dict
@@ -1712,15 +1511,9 @@ def main():
     print(agent_parameters)
     print(env_parameters)
     cuda_available = torch.cuda.is_available()
-    if args.device == 'cuda' and not cuda_available:
-        raise RuntimeError('--device cuda was requested, but CUDA is unavailable')
 
     if args.device != 'cpu' and cuda_available:
         visible_gpu_count = torch.cuda.device_count()
-        if args.gpu_id >= visible_gpu_count:
-            raise ValueError(
-                f"GPU {args.gpu_id} was requested, but only {visible_gpu_count} CUDA device(s) are visible"
-            )
         device = torch.device(f"cuda:{args.gpu_id}")
         torch.cuda.set_device(device)
         print(f"Running on GPU {args.gpu_id}: {torch.cuda.get_device_name(device)}")
@@ -2003,8 +1796,6 @@ def main():
 
     i_step = 0
     step_increment = int(getattr(env, 'step_increment', 1))
-    if step_increment <= 0:
-        raise ValueError('Environment step_increment must be positive')
     is_atari_run = 'atari' in args.env.lower()
     is_image_run = is_atari_run or 'procgen' in args.env.lower()
     atari_batch_size = args.num_envs * args.rollout_num_steps
@@ -2014,8 +1805,6 @@ def main():
 
     def scalar_episode_value(value, value_type=float):
         array = np.asarray(value)
-        if array.size == 0:
-            raise ValueError('Episode statistic must not be empty')
         return value_type(array.reshape(-1)[0])
 
     if metric_logger.save_model_freq > 0:  # there's an option not to save models

@@ -41,20 +41,9 @@ def _register_ale_environments() -> None:
     global _ALE_REGISTERED
     if _ALE_REGISTERED:
         return
-    try:
-        import ale_py
-    except ImportError as exc:
-        raise ImportError(
-            "The Atari benchmark requires ale-py (including Atari ROMs). "
-            "Install the dependencies listed in reqs_atari.txt."
-        ) from exc
+    import ale_py
 
-    # Gymnasium >= 1.0 no longer imports third-party environment packages as a
-    # registration side effect, so its documented explicit registration call
-    # is required.  Importing ale_py remains sufficient on older Gymnasium.
-    register_envs = getattr(gym, "register_envs", None)
-    if register_envs is not None:
-        register_envs(ale_py)
+    gym.register_envs(ale_py)
     _ALE_REGISTERED = True
 
 
@@ -74,32 +63,15 @@ def _default_env_factory(
     return gym.make(env_id, **kwargs)
 
 
-def _gym_wrapper(*names: str):
-    for name in names:
-        wrapper = getattr(gym.wrappers, name, None)
-        if wrapper is not None:
-            return wrapper
-    raise ImportError(
-        "This Atari benchmark requires a Gymnasium version providing "
-        f"one of these wrappers: {', '.join(names)}"
-    )
-
-
 def _load_atari_wrappers() -> dict[str, Callable]:
     """Load the FAME/CleanRL wrapper set without importing SB3 at module load."""
-    try:
-        from stable_baselines3.common.atari_wrappers import (
-            ClipRewardEnv,
-            EpisodicLifeEnv,
-            FireResetEnv,
-            MaxAndSkipEnv,
-            NoopResetEnv,
-        )
-    except ImportError as exc:
-        raise ImportError(
-            "The Atari benchmark requires stable-baselines3 for the same "
-            "Atari wrappers used by FAME. Install reqs_atari.txt."
-        ) from exc
+    from stable_baselines3.common.atari_wrappers import (
+        ClipRewardEnv,
+        EpisodicLifeEnv,
+        FireResetEnv,
+        MaxAndSkipEnv,
+        NoopResetEnv,
+    )
 
     return {
         "record_episode_statistics": gym.wrappers.RecordEpisodeStatistics,
@@ -108,11 +80,9 @@ def _load_atari_wrappers() -> dict[str, Callable]:
         "episodic_life": EpisodicLifeEnv,
         "fire_reset": FireResetEnv,
         "clip_reward": ClipRewardEnv,
-        "resize": _gym_wrapper("ResizeObservation"),
-        "grayscale": _gym_wrapper(
-            "GrayscaleObservation", "GrayScaleObservation"
-        ),
-        "frame_stack": _gym_wrapper("FrameStackObservation", "FrameStack"),
+        "resize": gym.wrappers.ResizeObservation,
+        "grayscale": gym.wrappers.GrayscaleObservation,
+        "frame_stack": gym.wrappers.FrameStackObservation,
     }
 
 
@@ -139,26 +109,18 @@ class _Float32CHWObservation(gym.ObservationWrapper):
             original = original[:, 0]
         elif original.shape == (84, 84, 4):
             original = original.transpose(2, 0, 1)
-        if original.shape != (4, 84, 84):
-            raise ValueError(
-                "Expected four stacked 84x84 grayscale Atari frames, got "
-                f"{original.shape}"
-            )
 
         result = np.asarray(original, dtype=np.float32)
         if np.issubdtype(original.dtype, np.integer) or (
             result.size and float(np.max(result)) > 1.0
         ):
             result = result / 255.0
-        return np.ascontiguousarray(np.clip(result, 0.0, 1.0))
+        return np.ascontiguousarray(result)
 
 
 def _apply_frame_stack(wrapper: Callable, env, stack_size: int):
-    """Call both the Gymnasium 1.1 and pre-1.0 FrameStack signatures."""
-    try:
-        return wrapper(env, stack_size=stack_size)
-    except TypeError:
-        return wrapper(env, stack_size)
+    """Call Gymnasium's FrameStackObservation wrapper."""
+    return wrapper(env, stack_size=stack_size)
 
 
 def _make_wrapped_atari_env(
@@ -292,54 +254,15 @@ class AtariSequenceEnv:
         del args, kwargs
         game_key = str(atari_game).lower().replace("-", "").replace(" ", "")
         if atari_env_id is None:
-            try:
-                atari_env_id = ATARI_GAME_IDS[game_key]
-            except KeyError as exc:
-                raise ValueError(
-                    f"Unknown Atari game '{atari_game}'. Choose 'spaceinvaders' "
-                    "or 'freeway'."
-                ) from exc
-        if atari_env_id not in ATARI_TASKS:
-            raise ValueError(
-                f"Unknown Atari game '{atari_env_id}'. "
-                f"Choose one of {sorted(ATARI_TASKS)}"
-            )
+            atari_env_id = ATARI_GAME_IDS[game_key]
         if atari_num_envs is not None:
             num_envs = int(atari_num_envs)
-        if int(num_envs) <= 0:
-            raise ValueError("num_envs must be positive")
-        if int(change_freq) <= 0:
-            raise ValueError("change_freq must be positive")
-        if int(change_freq) % int(num_envs) != 0:
-            raise ValueError(
-                "change_freq must be divisible by num_envs so Atari task "
-                "boundaries occur at an exact sample count"
-            )
-        if atari_base_frameskip is not None and int(atari_base_frameskip) <= 0:
-            raise ValueError("atari_base_frameskip must be positive or None")
-        if int(atari_frame_skip) <= 0:
-            raise ValueError("atari_frame_skip must be positive")
-        if int(atari_noop_max) <= 0:
-            raise ValueError("atari_noop_max must be positive")
-        if int(atari_eval_max_steps) <= 0:
-            raise ValueError("atari_eval_max_steps must be positive")
 
         all_modes = ATARI_TASKS[atari_env_id]
-        if int(atari_start_mode) not in all_modes:
-            raise ValueError(
-                f"atari_start_mode={atari_start_mode} is not valid for "
-                f"{atari_env_id}; choose one of {list(all_modes)}"
-            )
         start_index = all_modes.index(int(atari_start_mode))
         available_tasks = len(all_modes) - start_index
         if atari_num_tasks is None:
             atari_num_tasks = available_tasks
-        if int(atari_num_tasks) <= 0 or int(atari_num_tasks) > available_tasks:
-            raise ValueError(
-                "atari_num_tasks must be positive and fit between the start "
-                f"mode and the end of {atari_env_id}'s FAME sequence "
-                f"(maximum {available_tasks})"
-            )
 
         self.env_id = atari_env_id
         self.game = (
@@ -368,9 +291,6 @@ class AtariSequenceEnv:
         self._closed = False
 
         self.env = self._make_vector_env(self.current_mode)
-        if not isinstance(self.env.action_space, gym.spaces.Discrete):
-            self.env.close()
-            raise TypeError("The FAME Atari benchmark requires discrete actions")
         self._initial_action_count = int(self.env.action_space.n)
         self._initial_observation_shape = self.env.observation_space.shape
         print(f"TASK {self.task_counter}  Atari {self.current_task_name}")
@@ -438,23 +358,12 @@ class AtariSequenceEnv:
         self.task_counter += 1
         self.steps_in_task = 0
         self.env = self._make_vector_env(self.current_mode)
-        if (
-            not isinstance(self.env.action_space, gym.spaces.Discrete)
-            or int(self.env.action_space.n) != self._initial_action_count
-        ):
-            self.env.close()
-            raise RuntimeError("Atari modes exposed different discrete action spaces")
-        if self.env.observation_space.shape != self._initial_observation_shape:
-            self.env.close()
-            raise RuntimeError("Atari modes exposed different observation shapes")
         self._pending_task_switch = False
         self._task_boundary_emitted = False
         self._needs_seed = True
         print(f"TASK {self.task_counter}  Atari {self.current_task_name}")
 
     def reset(self, *, seed=None, options=None):
-        if self._closed:
-            raise RuntimeError("Cannot reset a closed AtariSequenceEnv")
         if self._pending_task_switch:
             self._advance_task()
         if seed is None and self._needs_seed:
@@ -466,13 +375,6 @@ class AtariSequenceEnv:
         return observation, info
 
     def step(self, actions):
-        if self._closed:
-            raise RuntimeError("Cannot step a closed AtariSequenceEnv")
-        if self._pending_task_switch:
-            raise RuntimeError(
-                "Atari task switch is pending: call reset() after task-end "
-                "evaluation before taking another step"
-            )
 
         observation, reward, terminated, truncated, infos = self.env.step(actions)
         infos = _normalise_final_info(dict(infos))
@@ -506,8 +408,6 @@ class AtariSequenceEnv:
         deliberately excluding random no-ops, episodic lives, FIRE reset, and
         reward clipping, matching ``FAME-main/Atari/test_agent.py``.
         """
-        if int(num_eval_episodes) <= 0:
-            raise ValueError("num_eval_episodes must be positive")
 
         test_env = self._make_eval_env()
         episodic_returns: list[float] = []
@@ -517,13 +417,10 @@ class AtariSequenceEnv:
             for _ in range(int(num_eval_episodes)):
                 observation, _ = test_env.reset(seed=self.seed)
                 episode_return = 0.0
-                for step_index in range(1, self.eval_max_steps + 1):
+                step_index = 0
+                while True:
+                    step_index += 1
                     action = np.asarray(agent.act(observation))
-                    if action.size != 1:
-                        raise ValueError(
-                            "Atari evaluation expects one discrete action, got "
-                            f"shape {action.shape}"
-                        )
                     observation, reward, terminated, truncated, _ = test_env.step(
                         int(action.reshape(-1)[0])
                     )
@@ -532,11 +429,6 @@ class AtariSequenceEnv:
                         episodic_returns.append(episode_return)
                         episode_steps.append(step_index)
                         break
-                else:
-                    raise RuntimeError(
-                        "Atari evaluation episode exceeded "
-                        f"atari_eval_max_steps={self.eval_max_steps}"
-                    )
         finally:
             agent.train()
             test_env.close()

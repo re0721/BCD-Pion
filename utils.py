@@ -106,7 +106,6 @@ class GroupSort(nn.Module):
 
     def forward(self, x):
         group_sorted = group_sort(x, self.num_units, self.axis)
-        # assert check_group_sorted(group_sorted, self.num_units, axis=self.axis) == 1, "GroupSort failed. "
         # print(x)
         # print(group_sorted)
         return group_sorted
@@ -119,9 +118,6 @@ def process_group_size(x, num_units, axis=1):
     size = list(x.size())
     num_channels = size[axis]
 
-    if num_channels % num_units:
-        raise ValueError('number of features({}) is not a '
-                         'multiple of num_units({})'.format(num_channels, num_units))
     size[axis] = -1
     if axis == -1:
         size += [num_channels // num_units]
@@ -150,7 +146,6 @@ class Maxmin(nn.Module):
 
     def forward(self, x):
         group_sorted = maxmin(x, self.axis)
-        # assert check_group_sorted(group_sorted, self.num_units, axis=self.axis) == 1, "GroupSort failed. "
         # print(x)
         # print(group_sorted)
         return group_sorted
@@ -163,9 +158,6 @@ def maxmin_process_group_size(x, axis=1):
     size = list(x.size())
     num_channels = size[axis]
 
-    if num_channels % 2:
-        raise ValueError('number of features({}) is not a '
-                         'multiple of ({})'.format(num_channels, 2))
     # num_units =
     size[axis] = -1
     if axis == -1:
