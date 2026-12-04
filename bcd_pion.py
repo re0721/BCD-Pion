@@ -9,6 +9,8 @@ from torch import nn
 from torch.nn import functional as F
 from torch.optim import Optimizer
 
+from pion_initialization import initialize_pion_weights
+
 
 class _SymmetricSqrt(torch.autograd.Function):
     @staticmethod
@@ -213,13 +215,31 @@ class BCDPion(Optimizer):
         return loss
 
 
-def convert_hidden_to_bcd(network, couple=True):
-    """Convert square Linear weights with the original BCD unit spectrum.
+def _svd_initialize_bcd(module, mode, gain):
+    """Initialize a BCDLinear from the SVD of a weight drawn by a Pion init scheme.
 
-    U/V are newly sampled orthonormal bases, s=1 and R=0; no SVD is used.
-    Bias, device, dtype, training mode and requires_grad flags are retained.
-    Selection depends only on weight shape, including square inputs or heads.
-    Odd ranks use unequal column blocks.
+    U/V stay orthonormal (SVD factors); only the initial spectrum s changes.
+    R stays zero. 'orthogonal'/'benchmark' keep the default unit-spectrum init.
+    """
+    if mode in ('orthogonal', 'benchmark'):
+        return
+    w0 = torch.empty(module.out_features, module.in_features,
+                     device=module.u.device, dtype=module.u.dtype)
+    initialize_pion_weights([('_bcd_init', w0)], mode=mode, gain=gain)
+    u, s, vh = torch.linalg.svd(w0, full_matrices=False)
+    module.u.copy_(u)
+    module.s.copy_(s)
+    module.v.copy_(vh.T)
+
+
+def convert_hidden_to_bcd(network, couple=True, init_mode='orthogonal', init_gain=None):
+    """Convert square Linear weights into BCDLinear factors.
+
+    Default init is the original BCD unit spectrum: U/V orthonormal, s=1, R=0.
+    Any other init_mode draws a full weight with a Pion scheme and stores its
+    SVD factors (U/V orthonormal, s = singular values). Bias, device, dtype,
+    training mode and requires_grad flags are retained. Selection depends only
+    on weight shape, including square inputs or heads.
     """
     swapped = []
     for parent in tuple(network.modules()):
@@ -231,6 +251,7 @@ def convert_hidden_to_bcd(network, couple=True):
                 with torch.no_grad():
                     if child.bias is not None:
                         bcd.bias.copy_(child.bias)
+                    _svd_initialize_bcd(bcd, init_mode, init_gain)
                 for p in (bcd.u, bcd.v, bcd.s, bcd.R):
                     if p is not None:
                         p.requires_grad_(child.weight.requires_grad)

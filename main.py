@@ -139,7 +139,7 @@ class ConfigDictConverter:
                                  'parseval_reg', 'parseval_num_groups',
                                  'iso_reg',
                                  'spectral_reg', 'spectral_reg_k', 'spectral_reg_power_iterations', 'init_spectrum_reg',
-                                 'pion', 'pion_rms_constant', 'pion_exponential', 'pion_init', 'pion_init_gain', 'pion_init_std', 'pion_mode', 'pion_grad_preprocess', 'pion_norm_mode', 'pion_rho', 'pion_spectrum_mode', 'pion_sigma_min', 'pion_sigma_max', 'pion_spectral_clip_alpha', 'pion_spectral_clip_every', 'pion_head_lr', 'pion_clip_lr', 'bcd_pion', 'bcd_mode', 'bcd_couple', 'bcd_sigma_min', 'bcd_sigma_max', 'bcd_spectrum_lr', 'bcd_spectrum_every', 'bcd_rho_max', 'bcd_couple_lr', 'bcd_couple_every',
+                                 'pion', 'pion_rms_constant', 'pion_exponential', 'pion_init', 'pion_init_gain', 'pion_init_std', 'pion_mode', 'pion_grad_preprocess', 'pion_norm_mode', 'pion_rho', 'pion_spectrum_mode', 'pion_sigma_min', 'pion_sigma_max', 'pion_spectral_clip_alpha', 'pion_spectral_clip_every', 'pion_head_lr', 'pion_clip_lr', 'bcd_pion', 'bcd_mode', 'bcd_couple', 'bcd_sigma_min', 'bcd_sigma_max', 'bcd_spectrum_lr', 'bcd_spectrum_every', 'bcd_rho_max', 'bcd_couple_lr', 'bcd_couple_every', 'bcd_init',
                                  'cayley', 'cayley_learning_rate', 'cayley_init', 'cayley_init_gain', 'cayley_init_std',
                                  'tsallis_entropy', 'l2_init', 'group_sort', 'weight_init', 'init_gain',
                                  'cbp_replacement_rate', 'cbp_maturity_threshold', 'cbp_decay_rate',
@@ -163,7 +163,7 @@ class ConfigDictConverter:
                                  'parseval_reg', 'parseval_norm', 'parseval_num_groups',
                                  'iso_reg',
                                  'spectral_reg', 'spectral_reg_k', 'spectral_reg_power_iterations', 'init_spectrum_reg',
-                                 'pion', 'pion_rms_constant', 'pion_exponential', 'pion_init', 'pion_init_gain', 'pion_init_std', 'pion_mode', 'pion_grad_preprocess', 'pion_norm_mode', 'pion_rho', 'pion_spectrum_mode', 'pion_sigma_min', 'pion_sigma_max', 'pion_spectral_clip_alpha', 'pion_spectral_clip_every', 'pion_head_lr', 'pion_clip_lr', 'bcd_pion', 'bcd_mode', 'bcd_couple', 'bcd_sigma_min', 'bcd_sigma_max', 'bcd_spectrum_lr', 'bcd_spectrum_every', 'bcd_rho_max', 'bcd_couple_lr', 'bcd_couple_every',
+                                 'pion', 'pion_rms_constant', 'pion_exponential', 'pion_init', 'pion_init_gain', 'pion_init_std', 'pion_mode', 'pion_grad_preprocess', 'pion_norm_mode', 'pion_rho', 'pion_spectrum_mode', 'pion_sigma_min', 'pion_sigma_max', 'pion_spectral_clip_alpha', 'pion_spectral_clip_every', 'pion_head_lr', 'pion_clip_lr', 'bcd_pion', 'bcd_mode', 'bcd_couple', 'bcd_sigma_min', 'bcd_sigma_max', 'bcd_spectrum_lr', 'bcd_spectrum_every', 'bcd_rho_max', 'bcd_couple_lr', 'bcd_couple_every', 'bcd_init',
                                  'cayley', 'cayley_learning_rate', 'cayley_init', 'cayley_init_gain', 'cayley_init_std',
                                  'l2_init',
                                  "parseval_last_layer", "rpo_alpha", 'weight_init', 'init_gain',
@@ -1022,6 +1022,9 @@ def main():
                         help='Coupling learning rate eta_R; defaults to --learning_rate.')
     parser.add_argument('--bcd_couple_every', type=int, default=5,
                         help='Coupling update period K_R (optimizer steps)')
+    parser.add_argument('--bcd_init', type=canonicalize_pion_initialization,
+                        choices=PION_INITIALIZATIONS, default='orthogonal',
+                        help='BCD hidden-layer initialization: orthogonal (default, unit spectrum U/V orthonormal s=1) or SVD of a Pion init scheme (xavier/kaiming/uniform)')
 
     # Full persistent bilateral Cayley reparameterization, with benchmark Adam.
     parser.add_argument('--cayley_learning_rate', type=float, default=None,
@@ -1089,6 +1092,7 @@ def main():
     args.cayley_init = canonicalize_pion_initialization(args.cayley_init)
     # Store the canonical name even when arguments are supplied programmatically.
     args.pion_init = canonicalize_pion_initialization(args.pion_init)
+    args.bcd_init = canonicalize_pion_initialization(args.bcd_init)
     learning_rate_was_explicit = any(
         token == '--learning_rate' or token.startswith('--learning_rate=')
         for token in sys.argv[1:]
@@ -1637,6 +1641,7 @@ def main():
         'bcd_rho_max': float(args.bcd_rho_max),
         'bcd_couple_lr': None if args.bcd_couple_lr is None else float(args.bcd_couple_lr),
         'bcd_couple_every': int(args.bcd_couple_every),
+        'bcd_init': str(args.bcd_init),
         'net_activation': str(args.net_activation),
         'net_width': int(args.net_width),
     }

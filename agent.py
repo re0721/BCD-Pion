@@ -53,7 +53,7 @@ class PPO_Agent:
                  bcd_pion=False, bcd_mode='alternate', bcd_couple=True,
                  bcd_sigma_min=0.1, bcd_sigma_max=4.0,
                  bcd_spectrum_lr=None, bcd_spectrum_every=5,
-                 bcd_rho_max=0.7, bcd_couple_lr=None, bcd_couple_every=5,
+                 bcd_rho_max=0.7, bcd_couple_lr=None, bcd_couple_every=5, bcd_init='orthogonal',
                  network_type='mlp',
                  weight_init='orthogonal', add_diag_layer=False,
                  parseval_reg=0, parseval_norm=False, parseval_last_layer=False, parseval_num_groups=1,
@@ -137,6 +137,7 @@ class PPO_Agent:
         self.bcd_rho_max = float(bcd_rho_max)
         self.bcd_couple_lr = None if bcd_couple_lr is None else float(bcd_couple_lr)
         self.bcd_couple_every = int(bcd_couple_every)
+        self.bcd_init = str(bcd_init)
         if self.pion:
             self.pion_init = canonicalize_pion_initialization(self.pion_init)
         self.parseval_reg = parseval_reg
@@ -206,7 +207,7 @@ class PPO_Agent:
                                             input_scale=input_scale, learnable_input_scale=learnable_input_scale,
                                             discrete_action_space=self.discrete_action_space).to(self.device)
         if self.bcd_pion:
-            convert_hidden_to_bcd(self.agent_networks, couple=self.bcd_couple)
+            convert_hidden_to_bcd(self.agent_networks, couple=self.bcd_couple, init_mode=self.bcd_init)
         if self.pion:
             named_weights = pion_named_weights(self.agent_networks)
             self.pion_initialization = initialize_pion_weights(

@@ -27,7 +27,7 @@ EFFECTIVE_AGENT_FIELDS = (
     'pion_norm_mode', 'pion_rho',
     'pion_spectrum_mode', 'pion_sigma_min', 'pion_sigma_max',
     'bcd_pion', 'bcd_mode', 'bcd_couple', 'bcd_sigma_min', 'bcd_sigma_max',
-    'bcd_spectrum_lr', 'bcd_spectrum_every', 'bcd_rho_max', 'bcd_couple_lr', 'bcd_couple_every',
+    'bcd_spectrum_lr', 'bcd_spectrum_every', 'bcd_rho_max', 'bcd_couple_lr', 'bcd_couple_every', 'bcd_init',
 )
 
 
